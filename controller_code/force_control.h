@@ -17,10 +17,11 @@
 // 固定传感器与接触判定参数
 #define FORCE_SENSOR_SCALE            (49.03325f / 32768.0f)
 #define FORCE_MAX_FORCE               45.0f
-#define FORCE_CONTACT_TICKS_REQUIRED  5
+#define FORCE_CONTACT_TICKS_REQUIRED  2
 
-// 阻抗单周期位移限幅，单位m
+// 搜索阶段每周期的蠕行步长，单位m（1e-6 = 1um/拍，1kHz 下约 1mm/s）
 #define FORCE_V_MAX_SEARCH            1e-6f
+// 保持阶段阻抗输出的单周期位移限幅，单位m
 #define FORCE_V_MAX_HOLD              1e-5f
 
 // 力控TABLE地址；g_tool保存水平放置时的Fz原始码
@@ -68,8 +69,23 @@ typedef struct
 
 typedef struct
 {
+    fp32 kp;
+    fp32 ki;
+    fp32 kd;
+
+    fp32 ei_max;
+
+    fp32 e_last;
+    fp32 e_acc;
+    fp32 out_last;
+}PIDParams;
+
+typedef struct
+{
     // 接触搜索与参考力斜坡状态
     fp32 f_ref_effective;
+    fp32 search_pos;      // 搜索阶段累计蠕行位移，单位m（负方向向工件靠近）
+    fp32 contact_base;    // 接触瞬间的蠕行位移基准，单位m；保持阶段阻抗输出相对它叠加
     uint16 contact_count;
     uint8 flag_contacted;
 } ForceCtrlState;

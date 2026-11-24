@@ -58,7 +58,8 @@ GLOBAL SUB STATUS_INIT()
 
     ' TABLE 410-426保留给硬件适配、显示换算和低频维护。
     ' C侧标度、过力阈值和接触判定周期数使用固定宏，不再读取这些参数。
-    TABLE(TABLE_FORCE_CFG_BEGIN, 1, 0, 0, 0, 0, 0, 0, 0, 0, FORCE_FZ_DEFAULT_SCALE, 0.0, 50.0, 5000.0, 1000.0, 5, 1.0, 1)
+    ' 修正量硬限幅 TABLE(422)=50000um，与轨迹 FORCE_CFG 的 max_adjust_um 口径一致
+    TABLE(TABLE_FORCE_CFG_BEGIN, 1, 0, 0, 0, 0, 0, 0, 0, 0, FORCE_FZ_DEFAULT_SCALE, 0.0, 50.0, 50000.0, 1000.0, 5, 1.0, 1)
     ' 启动时恢复Qt标定并写入FLASH块1的g_tool原始码
     FLASH_READ FLASH_FORCE_G_TOOL, g_tool_flash
     TABLE(TABLE_FORCE_G_TOOL) = g_tool_flash

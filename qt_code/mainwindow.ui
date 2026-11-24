@@ -1593,7 +1593,7 @@
      <rect>
       <x>480</x>
       <y>450</y>
-      <width>171</width>
+      <width>301</width>
       <height>31</height>
      </rect>
     </property>
@@ -1614,7 +1614,7 @@
    <widget class="QLabel" name="label_56">
     <property name="geometry">
      <rect>
-      <x>660</x>
+      <x>790</x>
       <y>450</y>
       <width>51</width>
       <height>31</height>
@@ -1627,7 +1627,7 @@
    <widget class="QLabel" name="label_55">
     <property name="geometry">
      <rect>
-      <x>710</x>
+      <x>840</x>
       <y>450</y>
       <width>81</width>
       <height>31</height>
@@ -1640,9 +1640,9 @@
    <widget class="QComboBox" name="cbox_data_save_mode">
     <property name="geometry">
      <rect>
-      <x>770</x>
+      <x>900</x>
       <y>450</y>
-      <width>191</width>
+      <width>221</width>
       <height>31</height>
      </rect>
     </property>
