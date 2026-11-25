@@ -108,8 +108,8 @@ int CtrlInit(void)
     p_table[FORCE_STREAM_TABLE_BASE + 1] = 0.0;
 
     // 固定阻抗参数
-    _impedance_para.m = 288.75f;
-    _impedance_para.b = 9240.0f;
+    _impedance_para.m = 0.0f;
+    _impedance_para.b = 38500.0f;
     _impedance_para.k = 5500.0f;
     _impedance_para.T = 0.001f;
 
@@ -318,8 +318,8 @@ int ForceCtrlMgr(void)
     }
     else
     {
-        // dz_total = _force_state.contact_base + ImpedanceCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD) * 1e-6f;
-        dz_total = _force_state.contact_base + PIDCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD);
+        dz_total = _force_state.contact_base + ImpedanceCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD) * 1e-6f;
+        // dz_total = _force_state.contact_base + PIDCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD);
         if(fabs(dz_total) > _force_params.adj_max)
         {
             dz_total = (dz_total > 0.0f) ? _force_params.adj_max : -_force_params.adj_max;

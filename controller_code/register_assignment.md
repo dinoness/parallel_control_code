@@ -22,7 +22,16 @@ FLASH_WRITE 1，VAR，ARRAY1，ARRAY2
 读取：
 FLASH_READ 1，VAR，ARRAY1，ARRAY2 '读取次序与写入次序一致
 
-当前分配：FLASH 块 1 的第 1 个 float 保存工具重力标定 `g_tool` 原始码；Qt 标定后写入，控制器 `STATUS_INIT()` 启动时读取到 TABLE(427)。
+当前分配：无（标定参数已改用 VR 保存，避免 FLASH 磨损）
+
+#### VR
+掉电保存寄存器组，32 位浮点，可无限次读写，掉电保存约 10 年；容量较小（一般 1024，最新系列 8000），适合保存需频繁修改的参数。VR / VR_INT / VRSTRING 共用同一空间。
+写入：
+VR(0) = 10.58
+读取：
+aaa = VR(0)
+
+当前分配：VR(0) 保存工具重力标定 `g_tool` 原始码；Qt 标定后写入，控制器 `STATUS_INIT()` 启动时读取到 TABLE(427)。
 
 #### VR
 具有掉电存储功能，但是容量较小，通常用于紧急存储参数
@@ -111,7 +120,7 @@ MODBUS_REG（位寄存器）0~7999
   - EL3702 原生输出有符号 INT16（±10V 对应 ±32767）；ZMC 的 AIN 若按无符号 0-65535 返回，由 C 侧 ForceSample 用算术回绕恢复
   - Qt 仅读取 419/420 用于 Fz 显示换算；上位机力数据来自 29450 起的 1kHz 环形区（Qt 每 50ms 批量读取，显示取每批第一帧）；21000 起的状态帧为 16 通道，不再携带力信号
   - 节点 6 为 EK1100，节点 7 为 EL3702，Fz 接 EL3702 CH1；AIN(32)=CH1 CycleCounter，AIN(33)=CH1 模拟量原始码
-427，水平放置时采集的 Fz 原始码 `g_tool`；`CtrlPara` 在每段力控开始前读取并换算为 N
+427，水平放置时采集的 Fz 原始码 `g_tool`；`CtrlPara` 在每段力控开始前读取并换算为 N；掉电持久化备份在 VR(0)（原 FLASH 块 1 已废弃）
 428-432，C 写入 BASIC 的五维调整量 `p_adj[0..4]`：dx、dy、dz、dphi、dtheta
 433-437，保留（原为 BASIC→C 位姿中转，已改为 C 侧 `motionrt_getpuldpos` 直接读取轴 9/10 的 DPOS，不再经 TABLE）
 438-999，预留（原自转运行电流参数已废弃）

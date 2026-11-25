@@ -11,7 +11,7 @@ T = 0.001;  % s
 ke = 1.1e5;  % N/m
 
 
-omega_n = 20;
+omega_n = 5;
 zeta = 0.8;
 k = 5500;
 m = (k+ke) / omega_n^2;
@@ -29,7 +29,7 @@ f_sensor_list = zeros(n_length,1);
 
 de_max = 5e-6;  % 单位m
 dz_max = 50000;  % 单位um
-noise_list =  0.1 * randn(n_length,1);
+noise_list =  0.02 * randn(n_length,1);
 for i = 1 : n_length
     if(dz < 0)
         f_sensor_list(i) = - ke * e0 + noise_list(i);
@@ -53,7 +53,7 @@ for i = 1 : n_length
     dz_list(i) = dz;
 
 end
-fprintf("m=%f,b=%f,k=%f\n",m,b,k)
+fprintf("m=%d b=%d k=%d\n",m,b,k)
 figure(1)
 set(gcf,'color','w');  % 底纹设置为白色
 plot(dz_list)

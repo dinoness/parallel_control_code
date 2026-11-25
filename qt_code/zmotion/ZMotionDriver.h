@@ -31,7 +31,8 @@ public:
     Result trigger();
     Result rapidStop(int mode = 2);
     Result setTable(int start, int count, const float* data);
-    Result writeFlash(uint16 flashId, int count, const float* data);
+    /// @brief 写 VR（掉电保存寄存器，32位浮点，可无限次读写）
+    Result writeVr(int vrIndex, int count, const float* data);
 
     /// @brief 批量读取 TABLE，用于传感器数据上传等
     Result getTable(int start, int count, QVector<float>& data);

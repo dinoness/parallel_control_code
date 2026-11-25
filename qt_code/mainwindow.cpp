@@ -233,8 +233,8 @@ void MainWindow::Init()
                         } else {
                             ui->statusbar->showMessage("工具重力标定完成", 5000);
                             QMessageBox::information(this, "工具重力标定完成",
-                                QString("500 点平均原始值：%1\n已写入 TABLE(%2) 和 FLASH 块 %3。")
-                                    .arg(gToolRaw).arg(kForceGToolTable).arg(kForceGToolFlashId));
+                                QString("500 点平均原始值：%1\n已写入 TABLE(%2) 和 VR(%3)。")
+                                    .arg(gToolRaw).arg(kForceGToolTable).arg(kForceGToolVrIndex));
                         }
                     }
                 }

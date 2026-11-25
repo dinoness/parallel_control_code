@@ -65,7 +65,7 @@ GLOBAL SUB GLOBAL_DEF()
 
     ' 力控标定与输入输出区：g_tool为水平放置时的Fz原始码。
     GLOBAL CONST TABLE_FORCE_G_TOOL      = 427
-    GLOBAL CONST FLASH_FORCE_G_TOOL      = 1    ' FLASH块1：持久保存g_tool原始码
+    GLOBAL CONST VR_FORCE_G_TOOL         = 0    ' VR(0)：持久保存g_tool原始码（VR掉电保存、可无限次读写）
     GLOBAL CONST TABLE_FORCE_ADJ_BEGIN   = 428  ' 428-432: C写dx,dy,dz,dphi,dtheta
     GLOBAL CONST TABLE_FORCE_POSE_BEGIN  = 433  ' 433-437 保留：位姿改由 C 侧直接读 DPOS，不再经 TABLE 中转
     GLOBAL CONST FORCE_ANGLE_TO_RAD      = 3.141592653589793 / 3600000.0  ' 角秒转rad

@@ -14,11 +14,14 @@
 - **运行时依赖**: zaux.dll、zmotion.dll（位于 third_party/zaux/）
 
 ## 构建与运行命令
-项目构建参考BUILD.md
+
+**编译前必读 `BUILD.md`**（包含工具链路径、影子构建目录、常见误区）。要点：Qt 工具链**不在 PATH 中**，位于 `D:\Industry\Qt`，需先加入 PATH，且必须在影子构建目录中执行 qmake：
+
 ```bash
-# 生成 Makefile 并编译（Debug）
-qmake 1202.pro -spec win32-g++ "CONFIG+=debug"
-mingw32-make
+export PATH="/d/Industry/Qt/5.15.2/mingw81_64/bin:/d/Industry/Qt/Tools/mingw810_64/bin:$PATH"
+cd qt_code/build/Desktop_Qt_5_15_2_MinGW_64_bit-Debug   # 影子构建，目录不存在则先创建
+qmake ../../1202.pro -spec win32-g++ "CONFIG+=debug"
+mingw32-make -j8
 
 # 或通过 Qt Creator 直接打开 1202.pro 构建
 
