@@ -73,6 +73,7 @@ private slots:
     // End Tool（末端工具）
     void on_btn_revolution_clicked();
     void on_btn_rotation_clicked();
+    void on_btn_re_and_ro_clicked();
     void on_btn_g_tool_calib_clicked();
 
     // Control

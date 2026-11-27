@@ -114,9 +114,9 @@ int CtrlInit(void)
     _impedance_para.T = 0.001f;
 
     // pid参数
-    _pid_para.kp = 5e-5f;
-    _pid_para.ki = 2.2e-7f;
-    _pid_para.kd = 5e-8f;
+    _pid_para.kp = 3e-5f;
+    _pid_para.ki = 1.2e-7f;
+    _pid_para.kd = 0;
     _pid_para.ei_max = 500;
 
     // 缓存离散公式系数，周期计算中不再重复求幂和除法
@@ -318,8 +318,8 @@ int ForceCtrlMgr(void)
     }
     else
     {
-        dz_total = _force_state.contact_base + ImpedanceCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD) * 1e-6f;
-        // dz_total = _force_state.contact_base + PIDCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD);
+        // dz_total = _force_state.contact_base + ImpedanceCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD) * 1e-6f;
+        dz_total = _force_state.contact_base + PIDCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD);
         if(fabs(dz_total) > _force_params.adj_max)
         {
             dz_total = (dz_total > 0.0f) ? _force_params.adj_max : -_force_params.adj_max;

@@ -18,6 +18,8 @@ public:
     Result stopRevolution();
     Result startRotation(float rpm);
     Result stopRotation();
+    Result startBoth(float revolutionRpm, float rotationRpm);
+    Result stopBoth();
 
 private:
     ToolProtocol toolProtocol_;

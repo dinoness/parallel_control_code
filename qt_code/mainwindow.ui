@@ -79,9 +79,9 @@
    <widget class="QLineEdit" name="ledit_data_file_name">
     <property name="geometry">
      <rect>
-      <x>892</x>
+      <x>642</x>
       <y>330</y>
-      <width>121</width>
+      <width>201</width>
       <height>31</height>
      </rect>
     </property>
@@ -89,7 +89,7 @@
    <widget class="QLabel" name="label">
     <property name="geometry">
      <rect>
-      <x>810</x>
+      <x>560</x>
       <y>330</y>
       <width>81</width>
       <height>31</height>
@@ -102,9 +102,9 @@
    <widget class="QLineEdit" name="ledit_csv_file_name">
     <property name="geometry">
      <rect>
-      <x>892</x>
+      <x>642</x>
       <y>380</y>
-      <width>121</width>
+      <width>201</width>
       <height>31</height>
      </rect>
     </property>
@@ -112,7 +112,7 @@
    <widget class="QLabel" name="label_2">
     <property name="geometry">
      <rect>
-      <x>810</x>
+      <x>560</x>
       <y>380</y>
       <width>81</width>
       <height>31</height>
@@ -151,7 +151,7 @@
    <widget class="QPushButton" name="btn_thread_open">
     <property name="geometry">
      <rect>
-      <x>680</x>
+      <x>870</x>
       <y>330</y>
       <width>121</width>
       <height>31</height>
@@ -164,7 +164,7 @@
    <widget class="QPushButton" name="btn_thread_close">
     <property name="geometry">
      <rect>
-      <x>680</x>
+      <x>870</x>
       <y>380</y>
       <width>121</width>
       <height>31</height>
@@ -1416,7 +1416,7 @@
     <property name="geometry">
      <rect>
       <x>900</x>
-      <y>640</y>
+      <y>620</y>
       <width>101</width>
       <height>31</height>
      </rect>
@@ -1429,7 +1429,7 @@
     <property name="geometry">
      <rect>
       <x>1020</x>
-      <y>640</y>
+      <y>620</y>
       <width>101</width>
       <height>31</height>
      </rect>
@@ -1481,7 +1481,7 @@
     <property name="geometry">
      <rect>
       <x>800</x>
-      <y>600</y>
+      <y>590</y>
       <width>101</width>
       <height>31</height>
      </rect>
@@ -1514,7 +1514,7 @@
     <property name="geometry">
      <rect>
       <x>800</x>
-      <y>640</y>
+      <y>620</y>
       <width>101</width>
       <height>31</height>
      </rect>
@@ -1527,7 +1527,7 @@
     <property name="geometry">
      <rect>
       <x>900</x>
-      <y>600</y>
+      <y>590</y>
       <width>101</width>
       <height>31</height>
      </rect>
@@ -1540,7 +1540,7 @@
     <property name="geometry">
      <rect>
       <x>1020</x>
-      <y>600</y>
+      <y>590</y>
       <width>101</width>
       <height>31</height>
      </rect>
@@ -1658,6 +1658,19 @@
     </property>
     <property name="text">
      <string>Tool Gravity Calib</string>
+    </property>
+   </widget>
+   <widget class="QPushButton" name="btn_re_and_ro">
+    <property name="geometry">
+     <rect>
+      <x>900</x>
+      <y>660</y>
+      <width>221</width>
+      <height>31</height>
+     </rect>
+    </property>
+    <property name="text">
+     <string>START BOTH</string>
     </property>
    </widget>
   </widget>

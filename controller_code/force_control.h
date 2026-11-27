@@ -19,8 +19,8 @@
 #define FORCE_MAX_FORCE               45.0f
 #define FORCE_CONTACT_TICKS_REQUIRED  2
 
-// 搜索阶段每周期的蠕行步长，单位m（1e-6 = 1um/拍，1kHz 下约 1mm/s）
-#define FORCE_V_MAX_SEARCH            1e-6f
+// 搜索阶段每周期的蠕行步长，单位m（2e-7 = 0.2um/拍，1kHz 下约 0.2mm/s）
+#define FORCE_V_MAX_SEARCH            2e-7f
 // 保持阶段阻抗输出的单周期位移限幅，单位m
 #define FORCE_V_MAX_HOLD              1e-5f
 

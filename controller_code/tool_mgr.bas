@@ -31,6 +31,17 @@ GLOBAL SUB TOOL_HANDLE_EVENT(current_state, cur_event)
         TOOL_ROTATION_START()
     ELSEIF cur_event = EVENT_ROTATION_STOP THEN
         TOOL_ROTATION_STOP()
+    ELSEIF cur_event = EVENT_TOOL_BOTH_START THEN
+        IF can_start = 0 THEN
+            MODBUS_REG(REG_CMD_ERROR) = ERR_SYSTEM_NOT_READY
+            PRINT "[TOOL] 当前状态禁止共同启动电机"
+            RETURN
+        ENDIF
+        TOOL_REVOLUTION_START()
+        TOOL_ROTATION_START()
+    ELSEIF cur_event = EVENT_TOOL_BOTH_STOP THEN
+        TOOL_REVOLUTION_STOP()
+        TOOL_ROTATION_STOP()
     ENDIF
 END SUB
 

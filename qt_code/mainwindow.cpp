@@ -1264,12 +1264,16 @@ void MainWindow::updateRevolutionUi()
 {
     ui->btn_revolution->setText(revolutionRunning_ ? "SHUT DOWN" : "START");
     ui->label_revolution_status->setText(revolutionRunning_ ? "ON" : "OFF");
+    ui->btn_re_and_ro->setText(
+        (revolutionRunning_ || rotationRunning_) ? "SHUT DOWN BOTH" : "START BOTH");
 }
 
 void MainWindow::updateRotationUi()
 {
     ui->btn_rotation->setText(rotationRunning_ ? "SHUT DOWN" : "START");
     ui->label_rotation_status->setText(rotationRunning_ ? "ON" : "OFF");
+    ui->btn_re_and_ro->setText(
+        (revolutionRunning_ || rotationRunning_) ? "SHUT DOWN BOTH" : "START BOTH");
 }
 
 void MainWindow::resetToolUi()
@@ -1278,6 +1282,56 @@ void MainWindow::resetToolUi()
     rotationRunning_ = false;
     updateRevolutionUi();
     updateRotationUi();
+}
+
+void MainWindow::on_btn_re_and_ro_clicked()
+{
+    // 任一电机处于命令 ON 时，共同按钮只下发一个共同停止事件。
+    if (revolutionRunning_ || rotationRunning_) {
+        Result ret = ctx_->toolService()->stopBoth();
+        if (!ret.ok) {
+            QMessageBox::warning(this, "共同停止失败", ret.message);
+            return;
+        }
+
+        revolutionRunning_ = false;
+        rotationRunning_ = false;
+        updateRevolutionUi();
+        updateRotationUi();
+        ui->statusbar->showMessage("公转和自转停止指令已下发", 3000);
+        qDebug() << "Revolution and rotation common stop command sent";
+        return;
+    }
+
+    bool revolutionOk = false;
+    bool rotationOk = false;
+    const float revolutionRpm = ui->ledit_revolution_speed->text().toFloat(&revolutionOk);
+    const float rotationRpm = ui->ledit_rotation_speed->text().toFloat(&rotationOk);
+    if (!revolutionOk) {
+        QMessageBox::warning(this, "参数错误", "请输入有效的公转转速");
+        return;
+    }
+    if (!rotationOk) {
+        QMessageBox::warning(this, "参数错误", "请输入有效的自转转速");
+        return;
+    }
+
+    // 两个转速一次写入，只下发一个共同启动事件。
+    Result ret = ctx_->toolService()->startBoth(revolutionRpm, rotationRpm);
+    if (!ret.ok) {
+        QMessageBox::warning(this, "共同启动失败", ret.message);
+        return;
+    }
+
+    revolutionRunning_ = true;
+    rotationRunning_ = true;
+    updateRevolutionUi();
+    updateRotationUi();
+    ui->statusbar->showMessage(
+        QString("公转和自转启动指令已下发：%1 rpm，%2 rpm")
+            .arg(revolutionRpm).arg(rotationRpm), 3000);
+    qDebug() << "Revolution and rotation common start command sent, rpm ="
+             << revolutionRpm << rotationRpm;
 }
 
 void MainWindow::on_btn_revolution_clicked()

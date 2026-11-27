@@ -25,3 +25,13 @@ Result ToolService::stopRotation()
 {
     return toolProtocol_.stopRotation();
 }
+
+Result ToolService::startBoth(float revolutionRpm, float rotationRpm)
+{
+    return toolProtocol_.startBoth(revolutionRpm, rotationRpm);
+}
+
+Result ToolService::stopBoth()
+{
+    return toolProtocol_.stopBoth();
+}
