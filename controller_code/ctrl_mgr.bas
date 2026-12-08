@@ -21,7 +21,7 @@ GLOBAL SUB STATUS_INIT()
     DEFINE_CFUNC cfunc_force_sample INT ForceSample()
     DEFINE_CFUNC cfunc_force_mgr INT ForceCtrlMgr()
 
-    LOCAL i, ctrl_init_result, g_tool_vr
+    LOCAL i, ctrl_init_result
     PRINT "统一状态采样与 CTRL 混合轨迹任务启动"
     DL_BASE_CAPTURE()
     ee_valid = 0
@@ -61,8 +61,7 @@ GLOBAL SUB STATUS_INIT()
     ' 修正量硬限幅 TABLE(422)=50000um，与轨迹 FORCE_CFG 的 max_adjust_um 口径一致
     TABLE(TABLE_FORCE_CFG_BEGIN, 1, 0, 0, 0, 0, 0, 0, 0, 0, FORCE_FZ_DEFAULT_SCALE, 0.0, 50.0, 50000.0, 1000.0, 5, 1.0, 1)
     ' 启动时从VR(VR_FORCE_G_TOOL)恢复Qt标定的g_tool原始码
-    g_tool_vr = VR(VR_FORCE_G_TOOL)
-    TABLE(TABLE_FORCE_G_TOOL) = g_tool_vr
+    TABLE(TABLE_FORCE_G_TOOL) = VR(VR_FORCE_G_TOOL)
 
     ctrl_init_result = cfunc_ctrl_init()
     IF ctrl_init_result <> 0 THEN

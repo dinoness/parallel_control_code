@@ -87,6 +87,7 @@ GLOBAL SUB TOOL_ROTATION_INIT()
     PWM_DUTY(TOOL_ROT_PULSE_OUT) = 0
     PWM_FREQ(TOOL_ROT_PULSE_OUT) = 10.0 * TOOL_ROT_PULSES_PER_REV / 60.0
     rotation_speed_rpm = 0
+    rotation_target_rpm = 0
     rotation_running = 0
     PRINT "[TOOL] 自转PWM初始化完成：OUT0脉冲，OUT4方向，OUT5使能"
 END SUB
@@ -104,14 +105,14 @@ GLOBAL SUB TOOL_ROTATION_START()
         PRINT "[TOOL] 自转转速非法，要求非零且绝对值不超过", MAX_TOOL_SPEED_RPM
         RETURN
     ENDIF
+    rotation_target_rpm = target_rpm
 
-    target_freq = ABS(target_rpm) * TOOL_ROT_PULSES_PER_REV / 60.0
     target_dir = OFF
     IF target_rpm > 0 THEN
         target_dir = ON
     ENDIF
 
-    ' 首次启动或运行中反转时重新建立方向和PWM；同向调速只更新频率。
+    ' 首次启动或反转时从低速重新起步；同向调速仅更新目标值。
     need_restart = 0
     IF rotation_running = 0 THEN
         need_restart = 1
@@ -126,17 +127,24 @@ GLOBAL SUB TOOL_ROTATION_START()
         DELAY(TOOL_ROT_ENABLE_MS)
         OP(TOOL_ROT_DIR_OUT, target_dir)
         DELAY(TOOL_ROT_DIR_MS)
+        rotation_speed_rpm = TOOL_ROT_START_RPM
+        IF target_rpm < 0 THEN
+            rotation_speed_rpm = -TOOL_ROT_START_RPM
+        ENDIF
+        IF ABS(target_rpm) < TOOL_ROT_START_RPM THEN
+            rotation_speed_rpm = target_rpm
+        ENDIF
     ENDIF
 
-    ' 必须先设置非零频率，再打开PWM占空比和OUT0输出门控。
+    ' 先输出当前梯度转速，后续由主循环非阻塞地逼近目标值。
+    target_freq = ABS(rotation_speed_rpm) * TOOL_ROT_PULSES_PER_REV / 60.0
     PWM_FREQ(TOOL_ROT_PULSE_OUT) = target_freq
     PWM_DUTY(TOOL_ROT_PULSE_OUT) = TOOL_ROT_PWM_DUTY
     ' OP(TOOL_ROT_PULSE_OUT, ON)
 
-    rotation_speed_rpm = target_rpm
     rotation_running = 1
     MODBUS_REG(REG_CMD_ERROR) = ERR_OK
-    PRINT "[TOOL] 自转启动/调速，rpm =", rotation_speed_rpm, "PWM频率Hz =", target_freq
+    PRINT "[TOOL] 自转启动/调速，目标rpm =", rotation_target_rpm, "当前rpm =", rotation_speed_rpm, "PWM频率Hz =", target_freq
 END SUB
 
 
@@ -147,6 +155,7 @@ GLOBAL SUB TOOL_ROTATION_STOP()
     OP(TOOL_ROT_DIR_OUT, OFF)
     OP(TOOL_ROT_ENABLE_OUT, OFF)
     rotation_speed_rpm = 0
+    rotation_target_rpm = 0
     rotation_running = 0
     PRINT "[TOOL] 自转停止"
 END SUB

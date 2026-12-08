@@ -114,9 +114,11 @@ int CtrlInit(void)
     _impedance_para.T = 0.001f;
 
     // pid参数
-    _pid_para.kp = 3e-5f;
-    _pid_para.ki = 1.2e-7f;
-    _pid_para.kd = 0;
+    // d=15抛光头，kp=1.5e-5f,ki=1e-7f,kd=0
+    // d=10抛光头，kp=1e-4f,ki=1.2e-6f,kd=0，未整定
+    _pid_para.kp = 1.5e-5f;     
+    _pid_para.ki = 1e-7f;
+    _pid_para.kd = 5e-8f;\
     _pid_para.ei_max = 500;
 
     // 缓存离散公式系数，周期计算中不再重复求幂和除法

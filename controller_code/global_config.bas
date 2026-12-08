@@ -37,15 +37,18 @@ GLOBAL SUB GLOBAL_DEF()
     GLOBAL CONST TOOL_DAC_PER_RPM       = TOOL_REV_PULSES_PER_REV / 60.0
 
     ' 自转步进电机：ZMC406-V2高速OUT0输出硬件PWM，OUT4方向，OUT5使能。
-    ' 每转3200脉冲，2000rpm对应106666.67Hz，低于OUT0的400kHz硬件上限。
+    ' 每转3200脉冲，2000rpm对应53333.33Hz，低于OUT0的400kHz硬件上限。
     GLOBAL CONST TOOL_ROT_PULSES_PER_REV = 3200.0
     GLOBAL CONST TOOL_ROT_PULSE_OUT      = 0
     GLOBAL CONST TOOL_ROT_DIR_OUT        = 4
     GLOBAL CONST TOOL_ROT_ENABLE_OUT     = 5
-    GLOBAL CONST TOOL_ROT_AUX_AXIS       = 6  ' OUT0复用AXIS6，须设为虚拟轴释放普通输出
+    GLOBAL CONST TOOL_ROT_AUX_AXIS       = 6  ' OUT0复用AXIS6，初始化设为0释放普通输出
     GLOBAL CONST TOOL_ROT_PWM_DUTY       = 0.5
     GLOBAL CONST TOOL_ROT_ENABLE_MS      = 10
     GLOBAL CONST TOOL_ROT_DIR_MS         = 1
+    ' 梯度验证参数：100rpm起步，每个主循环(约100ms)变化20rpm。
+    GLOBAL CONST TOOL_ROT_START_RPM      = 100.0
+    GLOBAL CONST TOOL_ROT_RAMP_STEP      = 20.0
 
     ' 力传感器适配与控制参数，TABLE 410-426；已删除滤波系数和PI增益。
     ' valid/sample_count/原始值仅为10ms低频调试镜像，控制与断流检测走全局变量。
