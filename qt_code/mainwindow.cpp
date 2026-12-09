@@ -278,9 +278,9 @@ void MainWindow::Init()
                     for (int i = 0; i < 3; ++i) {
                         eeLabels[i]->setText(QString::number(frame.ee[i], 'f', 2));
                     }
-                    // phi/theta 单位为角秒，UI 显示度需 ÷3600
-                    ui->label_ee_phi->setText(QString::number(frame.ee[3] / 3600.0, 'f', 4));
-                    ui->label_ee_theta->setText(QString::number(frame.ee[4] / 3600.0, 'f', 4));
+                    // phi/theta 单位为角秒
+                    ui->label_ee_phi->setText(QString::number(frame.ee[3], 'f', 4));
+                    ui->label_ee_theta->setText(QString::number(frame.ee[4], 'f', 4));
                 } else {
                     for (int i = 0; i < 3; ++i) {
                         eeLabels[i]->setText("-");

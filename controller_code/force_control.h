@@ -46,7 +46,7 @@ typedef struct
     fp32 f_target;
     fp32 contact_threshold;
     fp32 ramp_step;       // N/控制周期
-    fp32 adj_max;         // 总位移限幅，C内部统一为m
+    fp32 adj_max;         // 搜索位移限幅，C内部统一为m（保持阶段PID限幅为0.5*adj_max）
 } ForceMgrParams;
 
 typedef struct
@@ -84,8 +84,8 @@ typedef struct
 {
     // 接触搜索与参考力斜坡状态
     fp32 f_ref_effective;
-    fp32 search_pos;      // 搜索阶段累计蠕行位移，单位m（负方向向工件靠近）
-    fp32 contact_base;    // 接触瞬间的蠕行位移基准，单位m；保持阶段阻抗输出相对它叠加
+    fp32 search_pos;      // 搜索阶段沿基坐标系Z轴的累计蠕行位移，单位m（负方向向工件靠近）
+    fp32 contact_base;    // 接触瞬间沿基坐标系Z轴的位移基准，单位m；保持阶段直接叠加到基坐标系Z
     uint16 contact_count;
     uint8 flag_contacted;
 } ForceCtrlState;

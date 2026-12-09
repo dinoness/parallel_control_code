@@ -10,7 +10,7 @@
 %   - x,y,z 输出为相对于上一帧的增量，而不是绝对位置
 %   - phi,theta 同样输出增量（本轨迹中恒为 0）
 %   - 数据末尾追加一行全为 0 的结束行
-% 单位：x,y,z 输出为微米(μm)；phi,theta 输出为度(°)
+% 单位：x,y,z 输出为微米(μm)；phi,theta 输出为角秒(")，1°=3600"
 % 数据格式：小端序单精度浮点，每组 7 个 float [cmd, x, y, z, phi, theta, ticks]
 
 clc; clear; close all;
@@ -69,10 +69,12 @@ dz_vec     = [0, diff(z_vec)];
 dphi_vec   = [0, diff(phi_vec)];
 dtheta_vec = [0, diff(theta_vec)];
 
-% 单位转换为 μm
-dx_vec = dx_vec * 1e3;
-dy_vec = dy_vec * 1e3;
-dz_vec = dz_vec * 1e3;
+% 单位转换为 μm 和角秒 (1° = 3600")
+dx_vec     = dx_vec * 1e3;
+dy_vec     = dy_vec * 1e3;
+dz_vec     = dz_vec * 1e3;
+dphi_vec   = dphi_vec * 3600;
+dtheta_vec = dtheta_vec * 3600;
 
 % cmd: 全部设为 9（增量模式指令）
 cmd_vec = ones(1, N_total) * 9.0;

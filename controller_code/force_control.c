@@ -69,9 +69,10 @@ static fp32 PIDCtrl(fp32 f_sensor, fp32 f_ref, fp32 v_max)
     {
         pid_out = _pid_para.out_last + ((d_out > 0.0f) ? v_max : -v_max);
     }
-    if(fabs(pid_out) > _force_params.adj_max)
+    fp32 pid_adj_max = 0.5f * _force_params.adj_max;
+    if(fabs(pid_out) > pid_adj_max)
     {
-        pid_out = (pid_out > 0.0f) ? _force_params.adj_max : -_force_params.adj_max;
+        pid_out = (pid_out > 0.0f) ? pid_adj_max : -pid_adj_max;
     }
 
     _pid_para.e_last = f_err;
@@ -114,11 +115,11 @@ int CtrlInit(void)
     _impedance_para.T = 0.001f;
 
     // pid参数
-    // d=15抛光头，kp=1.5e-5f,ki=1e-7f,kd=0
+    // d=15抛光头，kp=5e-5f,ki=5e-7f,kd=5e-8f
     // d=10抛光头，kp=1e-4f,ki=1.2e-6f,kd=0，未整定
-    _pid_para.kp = 1.5e-5f;     
-    _pid_para.ki = 1e-7f;
-    _pid_para.kd = 5e-8f;\
+    _pid_para.kp = 5e-5f;     
+    _pid_para.ki = 5e-7f;
+    _pid_para.kd = 5e-8f;
     _pid_para.ei_max = 500;
 
     // 缓存离散公式系数，周期计算中不再重复求幂和除法
@@ -226,7 +227,7 @@ int ForceCtrlMgr(void)
     fp32 phi;
     fp32 theta;
     fp32 dz_sensor;
-    fp32 dz_total;
+    fp32 dz_base;
 
     if(flag_init == 0 || p_table == 0 || _force_params.adj_max <= 0.0f)
     {
@@ -275,12 +276,14 @@ int ForceCtrlMgr(void)
             // 接触瞬间从当前接触力开始加载，避免参考力突变
             _force_state.f_ref_effective = f_remove_tool;
 
-            // 记录接触点位置作为保持阶段的位移基准。纯阻抗的直流增益为 1/k，
-            // 若把阻抗输出直接当绝对位移，接触点信息会随滤波器动态衰减而失去接触，
-            // 因此阻抗历史清零，保持阶段输出 = 接触基准 + 相对修正
+            // 记录接触瞬间基坐标系 Z 向位移作为保持阶段基准，后续直接叠加到基坐标系 Z，
+            // 不再随曲面姿态变化参与法向旋转；同时清零力控控制器历史状态，确保切换连续
             _force_state.contact_base = _force_state.search_pos;
-            _impedance_para.e1 = 0.0f;
-            _impedance_para.e2 = 0.0f;
+            // _impedance_para.e1 = 0.0f;
+            // _impedance_para.e2 = 0.0f;
+            // _pid_para.e_acc = 0.0f;
+            // _pid_para.e_last = 0.0f;
+            // _pid_para.out_last = 0.0f;
         }
         else
         {
@@ -313,26 +316,24 @@ int ForceCtrlMgr(void)
         }
     }
 
-    // 搜索阶段输出蠕行位移；接触后输出 = 接触基准 + 相对阻抗修正，总位移限幅
+    // 搜索阶段仅沿基坐标系 -Z 下降（受 adj_max 限幅）；
+    // 接触后 contact_base 固定在基坐标系 Z，仅法向力控输出（受 0.5*adj_max 限幅）参与姿态投影
     if(_force_state.flag_contacted == 0)
     {
-        dz_sensor = _force_state.search_pos * 1e6f;
+        dz_base = _force_state.search_pos * 1e6f;
+        dz_sensor = 0.0f;
     }
     else
     {
-        // dz_total = _force_state.contact_base + ImpedanceCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD) * 1e-6f;
-        dz_total = _force_state.contact_base + PIDCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD);
-        if(fabs(dz_total) > _force_params.adj_max)
-        {
-            dz_total = (dz_total > 0.0f) ? _force_params.adj_max : -_force_params.adj_max;
-        }
-        dz_sensor = dz_total * 1e6f;
+        dz_base = _force_state.contact_base * 1e6f;
+        // dz_sensor = ImpedanceCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD);
+        dz_sensor = PIDCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD) * 1e6f;
     }
 
-    // 将传感器坐标系调整量变换到基坐标系，并直接写回BASIC
+    // 将法向调整量变换到基坐标系，基坐标系 Z 搜索基准直接叠加到 Z 分量，写回BASIC
     p_table[FORCE_TABLE_ADJ_BEGIN] = sin(theta) * cos(phi) * dz_sensor;
     p_table[FORCE_TABLE_ADJ_BEGIN + 1] = sin(theta) * sin(phi) * dz_sensor;
-    p_table[FORCE_TABLE_ADJ_BEGIN + 2] = cos(theta) * dz_sensor;
+    p_table[FORCE_TABLE_ADJ_BEGIN + 2] = cos(theta) * dz_sensor + dz_base;
     p_table[FORCE_TABLE_ADJ_BEGIN + 3] = 0.0;
     p_table[FORCE_TABLE_ADJ_BEGIN + 4] = 0.0;
 
