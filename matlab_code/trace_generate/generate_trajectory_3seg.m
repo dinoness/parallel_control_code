@@ -5,7 +5,7 @@
 %   2) 20~40s： 从 (-50, -30, -820) 直线运动到 (50, -30, -780)
 %   3) 40~60s： 从 (50, -30, -780) 直线运动回到 (0, 0, -800)
 % 每段匀速运动，总时间 60s
-% 单位：x,y,z 输出为微米(μm)；phi,theta 输出为度(°)
+% 单位：x,y,z 输出为微米(μm)；phi,theta 输出为角秒(")，1°=3600"
 % 数据格式：小端序单精度浮点，每组 7 个 float [cmd, x, y, z, phi, theta, ticks]
 
 clc; clear; close all;
@@ -58,9 +58,9 @@ x_vec = x_vec * 1e3;
 y_vec = y_vec * 1e3;
 z_vec = z_vec * 1e3;
 
-% phi, theta
-phi_vec   = ones(1, N_total) * phi;
-theta_vec = ones(1, N_total) * theta;
+% phi, theta 单位转换为角秒 (deg -> arcsec)
+phi_vec   = ones(1, N_total) * phi * 3600;
+theta_vec = ones(1, N_total) * theta * 3600;
 
 % cmd: 第一帧设为 2.0，其余设为 10.0
 cmd_vec = [10, ones(1, N_total-1) * 10.0];

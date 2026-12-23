@@ -31,12 +31,16 @@
 
 ### 上位机侧（`qt_code/`）
 
+**编译前必读 `qt_code/BUILD.md`**。Qt 工具链**不在 PATH 中**，位于 `D:\Industry\Qt`，需先加入 PATH：
+
 ```bash
-qmake 1202.pro -spec win32-g++ "CONFIG+=debug"
-mingw32-make
+export PATH="/d/Industry/Qt/5.15.2/mingw81_64/bin:/d/Industry/Qt/Tools/mingw810_64/bin:$PATH"
+cd qt_code/build/Desktop_Qt_5_15_2_MinGW_64_bit-Debug
+qmake ../../1202.pro -spec win32-g++ "CONFIG+=debug"
+mingw32-make -j8
 ```
 
-或用 Qt Creator 直接打开 `1202.pro` 构建。产物输出到 `build/Desktop_Qt_5_15_2_MinGW_64_bit-Debug/`（被 .gitignore 忽略）。运行时需 `zaux.dll` 和 `zmotion.dll`（位于 `third_party/zaux/`）在可执行文件同目录或 PATH 中。
+或用 Qt Creator 直接打开 `1202.pro` 构建。产物输出到 `build/Desktop_Qt_5_15_2_MinGW_64_bit-Debug/`（被 .gitignore 忽略）。运行时需 `zaux.dll` 和 `zmotion.dll`（位于 `third_party/zaux/`）在可执行文件同目录或 PATH 中。详细说明见 `qt_code/BUILD.md`。
 
 ## 代码组织
 

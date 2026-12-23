@@ -21,7 +21,7 @@ GLOBAL SUB STATUS_INIT()
     DEFINE_CFUNC cfunc_force_sample INT ForceSample()
     DEFINE_CFUNC cfunc_force_mgr INT ForceCtrlMgr()
 
-    LOCAL i, ctrl_init_result, g_tool_flash
+    LOCAL i, ctrl_init_result
     PRINT "统一状态采样与 CTRL 混合轨迹任务启动"
     DL_BASE_CAPTURE()
     ee_valid = 0
@@ -58,10 +58,10 @@ GLOBAL SUB STATUS_INIT()
 
     ' TABLE 410-426保留给硬件适配、显示换算和低频维护。
     ' C侧标度、过力阈值和接触判定周期数使用固定宏，不再读取这些参数。
-    TABLE(TABLE_FORCE_CFG_BEGIN, 1, 0, 0, 0, 0, 0, 0, 0, 0, FORCE_FZ_DEFAULT_SCALE, 0.0, 50.0, 5000.0, 1000.0, 5, 1.0, 1)
-    ' 启动时恢复Qt标定并写入FLASH块1的g_tool原始码
-    FLASH_READ FLASH_FORCE_G_TOOL, g_tool_flash
-    TABLE(TABLE_FORCE_G_TOOL) = g_tool_flash
+    ' 修正量硬限幅 TABLE(422)=50000um，与轨迹 FORCE_CFG 的 max_adjust_um 口径一致
+    TABLE(TABLE_FORCE_CFG_BEGIN, 1, 0, 0, 0, 0, 0, 0, 0, 0, FORCE_FZ_DEFAULT_SCALE, 0.0, 50.0, 50000.0, 1000.0, 5, 1.0, 1)
+    ' 启动时从VR(VR_FORCE_G_TOOL)恢复Qt标定的g_tool原始码
+    TABLE(TABLE_FORCE_G_TOOL) = VR(VR_FORCE_G_TOOL)
 
     ctrl_init_result = cfunc_ctrl_init()
     IF ctrl_init_result <> 0 THEN

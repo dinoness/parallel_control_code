@@ -3,7 +3,7 @@
 % Trajectory: from (0, 0, -800) to (-50, -170, -725)
 % Duration: 30s, time step: 0.001s
 % End with 1 extra hold-at-end group
-% Units: x,y,z output in um; phi,theta output in degrees
+% Units: x,y,z output in um; phi,theta output in arcseconds (1 deg = 3600 arcsec)
 % Data format: little-endian single-precision float, 7 floats/group [cmd, x, y, z, phi, theta, ticks]
 
 clc; clear; close all;
@@ -35,8 +35,9 @@ z_vec(end+1)    = z_vec(end);
 
 N_total = N_motion + 1;   % total points = motion + 1 hold
 
-phi_vec   = ones(1, N_total) * phi;
-theta_vec = ones(1, N_total) * theta;
+% Convert angles (deg -> arcsec)
+phi_vec   = ones(1, N_total) * phi * 3600;
+theta_vec = ones(1, N_total) * theta * 3600;
 
 % cmd: first frame = 2.0, rest = 10.0
 cmd_vec = [2.0, ones(1, N_total-1) * 10.0];

@@ -402,5 +402,5 @@ Result ControllerInfoProtocol::saveGToolCalibration(float gToolRaw)
     Result ret = driver_->setTable(kForceGToolTable, 1, &gToolRaw);
     if (!ret.ok) return ret;
 
-    return driver_->writeFlash(kForceGToolFlashId, 1, &gToolRaw);
+    return driver_->writeVr(kForceGToolVrIndex, 1, &gToolRaw);
 }

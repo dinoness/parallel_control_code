@@ -2,7 +2,7 @@
 % 生成五自由度并联机器人直线轨迹二进制文件
 % 轨迹：从 (0, 0, -800) 直线运动到 (0, -190, -725)
 % phi=0, theta=0
-% 单位：x,y,z 输出为微米(μm)；phi,theta 输出为度(°)
+% 单位：x,y,z 输出为微米(μm)；phi,theta 输出为角秒(")，1°=3600"
 % 数据格式：小端序单精度浮点，每组 7 个 float [cmd, x, y, z, phi, theta, ticks]
 
 clc; clear; close all;
@@ -27,8 +27,9 @@ x_vec = linspace(start_pos(1), end_pos(1), N) * 1e3;  % μm
 y_vec = linspace(start_pos(2), end_pos(2), N) * 1e3;  % μm
 z_vec = linspace(start_pos(3), end_pos(3), N) * 1e3;  % μm
 
-phi_vec   = ones(1, N) * phi;
-theta_vec = ones(1, N) * theta;
+% 角度单位转换为角秒 (deg -> arcsec)
+phi_vec   = ones(1, N) * phi * 3600;
+theta_vec = ones(1, N) * theta * 3600;
 
 % cmd: 第一帧设为 2.0，其余设为 10.0（与原始 01.dat 格式保持一致）
 cmd_vec = [2.0, ones(1, N-1) * 10.0];

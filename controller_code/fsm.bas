@@ -43,7 +43,7 @@ GLOBAL SUB SMF_DISPATCH(current_state, cur_event)
     ENDIF
 
     ' 工具是独立功能，不改变机器人system_state/motion_mode/active_task。
-    IF cur_event = EVENT_REVOLUTION_START OR cur_event = EVENT_REVOLUTION_STOP OR cur_event = EVENT_ROTATION_START OR cur_event = EVENT_ROTATION_STOP THEN
+    IF cur_event = EVENT_REVOLUTION_START OR cur_event = EVENT_REVOLUTION_STOP OR cur_event = EVENT_ROTATION_START OR cur_event = EVENT_ROTATION_STOP OR cur_event = EVENT_TOOL_BOTH_START OR cur_event = EVENT_TOOL_BOTH_STOP THEN
         TOOL_HANDLE_EVENT(current_state, cur_event)
         RETURN
     ENDIF

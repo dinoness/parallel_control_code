@@ -26,6 +26,7 @@ GLOBAL revolution_running
 GLOBAL rotation_running
 GLOBAL revolution_speed_rpm
 GLOBAL rotation_speed_rpm
+GLOBAL rotation_target_rpm   ' 自转目标转速；rotation_speed_rpm为梯度当前转速
 
 ' EL3702 硬件采集状态；仅在周期中断中更新，不新增任务
 ' 采集与 1kHz 上传全部在 C 侧完成，BASIC 只保留采样计数用于断流检测
@@ -47,6 +48,7 @@ revolution_running = 0
 rotation_running = 0
 revolution_speed_rpm = 0
 rotation_speed_rpm = 0
+rotation_target_rpm = 0
 force_hw_sample_count = 0
 force_hw_valid = 0
 force_enabled = 0
@@ -140,6 +142,23 @@ WHILE 1
 
     ' 3. 监控当前任务
     SMF_DISPATCH(system_state, cur_event)
+
+    ' 自转梯度加速：每主循环(约100ms)变化20rpm，不阻塞停止和急停
+    IF rotation_running <> 0 AND rotation_speed_rpm <> rotation_target_rpm THEN
+        IF rotation_speed_rpm < rotation_target_rpm THEN
+            rotation_speed_rpm = rotation_speed_rpm + TOOL_ROT_RAMP_STEP
+            IF rotation_speed_rpm > rotation_target_rpm THEN
+                rotation_speed_rpm = rotation_target_rpm
+            ENDIF
+        ELSE
+            rotation_speed_rpm = rotation_speed_rpm - TOOL_ROT_RAMP_STEP
+            IF rotation_speed_rpm < rotation_target_rpm THEN
+                rotation_speed_rpm = rotation_target_rpm
+            ENDIF
+        ENDIF
+        PWM_FREQ(TOOL_ROT_PULSE_OUT) = ABS(rotation_speed_rpm) * TOOL_ROT_PULSES_PER_REV / 60.0
+        PRINT "[TOOL] 自转梯度，当前rpm =", rotation_speed_rpm
+    ENDIF
 
     ' 4. 写状态反馈
     MODBUS_REG(REG_SYSTEM_STATE) = system_state' 系统状态

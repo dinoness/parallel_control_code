@@ -8,7 +8,7 @@
 %      - 光栅终点为 (-50, -50, -800)
 %   3) MOVEABS 到 (0, 0, -750)
 % 全程 phi=0, theta=0，光栅进给速率为 5 mm/s
-% 单位：x,y,z 输出为微米(μm)；phi,theta 输出为度(°)
+% 单位：x,y,z 输出为微米(μm)；phi,theta 输出为角秒(")，1°=3600"
 % 数据格式：小端序单精度浮点，每组 7 个 float [cmd, x, y, z, phi, theta, ticks]
 
 clc; clear; close all;
@@ -35,7 +35,7 @@ filename = fullfile(output_dir, 'trajectory_raster_5mms.dat');
 
 %% 第一段：MOVEABS 到光栅起点
 % MOVEABS 不使用第 7 字段，因此设为 0
-start_cmd = [2; start_pos(:) * 1e3; phi; theta; 0];
+start_cmd = [2; start_pos(:) * 1e3; phi * 3600; theta * 3600; 0];
 
 %% 第二段：生成蛇形光栅轨迹
 raster_data = zeros(7, 0);
@@ -66,7 +66,7 @@ end
 assert(norm(current_pos - raster_end) < 1e-9, '光栅终点与设定值不一致');
 
 %% 第三段：MOVEABS 到最终位置
-final_cmd = [2; final_pos(:) * 1e3; phi; theta; 0];
+final_cmd = [2; final_pos(:) * 1e3; phi * 3600; theta * 3600; 0];
 
 %% 拼接并写入二进制文件
 data = [start_cmd, raster_data, final_cmd];
@@ -113,7 +113,7 @@ function segment = MakePTABSLine(start_pos, end_pos, step_mm, phi, theta)
     segment = zeros(7, N);
     segment(1, :) = 10;              % MOVE_PTABS
     segment(2:4, :) = positions * 1e3;  % mm -> μm
-    segment(5, :) = phi;
-    segment(6, :) = theta;
+    segment(5, :) = phi * 3600;      % deg -> 角秒
+    segment(6, :) = theta * 3600;    % deg -> 角秒
     segment(7, :) = 1;               % ticks=1，即 1 ms
 end
