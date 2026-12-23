@@ -5,8 +5,23 @@ static ForceMgrParams _force_params;
 static ImpedanceParams _impedance_para;
 static ForceCtrlState _force_state;
 static PIDParams _pid_para;
+static RCParams _rc_para;
+static RCState _rc_state;
 static fp32 g_tool;  // 水平标定原始码换算后的力，单位N
 static uint8 flag_init;
+
+// 61 点对称零相位低通 FIR 系数半表（Hamming 窗，Fs=1000Hz，fc=15Hz，k=0..30）
+// 0Hz:1.000, 2Hz:0.992, 5Hz:0.951, 10Hz:0.817, 14Hz:0.670, 20Hz:0.432, 30Hz:0.131, 40Hz:0.012
+// 避开实测 20-22Hz 局部共振鼓包，严格零相位
+static const fp32 k_rc_fir_half[RC_FIR_HALF_LEN + 1u] = {
+    0.03777211f, 0.03762117f, 0.03717138f, 0.03643172f, 0.03541690f,
+    0.03414693f, 0.03264664f, 0.03094494f, 0.02907414f, 0.02706902f,
+    0.02496597f, 0.02280205f, 0.02061403f, 0.01843750f, 0.01630601f,
+    0.01425025f, 0.01229742f, 0.01047062f, 0.00878843f, 0.00726461f,
+    0.00590797f, 0.00472234f, 0.00370677f, 0.00285576f, 0.00215971f,
+    0.00160544f, 0.00117679f, 0.00085530f, 0.00062096f, 0.00045291f,
+    0.00033026f
+};
 
 // 力采集状态：采集、1kHz上传、力控计算三者同周期同源，不经过BASIC中转
 static fp32 fz_raw;               // 本周期 Fz 有符号原始码
@@ -58,32 +73,309 @@ static fp32 ImpedanceCtrl(fp32 f_sensor, fp32 f_ref, fp32 v_max)
     return e0 * 1e6f;
 }
 
-// PID，输出单位为m
-static fp32 PIDCtrl(fp32 f_sensor, fp32 f_ref, fp32 v_max)
+// 清零重复控制学习记忆与门控状态（保留轴5编码器测速连续性，不清除 _rc_para 调参）
+static void RCResetLearning(void)
+{
+    _rc_state.rpm_locked = 0.0f;
+    _rc_state.period_f = 0.0f;
+    _rc_state.period_int = 0;
+
+    _rc_state.e_write_idx = 0;
+    _rc_state.e_fill_count = 0;
+    _rc_state.err_sum_n = 0.0;
+    memset(_rc_state.e_hist, 0, sizeof(_rc_state.e_hist));
+
+    _rc_state.settle_count = 0;
+    _rc_state.ramp_count = 0;
+    _rc_state.active = 0;
+
+    _rc_state.r_write_idx = 0;
+    memset(_rc_state.r_hist, 0, sizeof(_rc_state.r_hist));
+}
+
+// 在历史环形区 r_hist 中，以 (write_idx - delay_f) 为中心执行 61 点零相位对称 FIR + 小数周期线性插值
+static fp32 RCApplyQFilter(const fp32 *buf, uint32 write_idx, fp32 delay_f)
+{
+    uint32 d_int;
+    fp32 frac;
+    uint32 c0;
+    uint32 c1;
+    fp32 s0;
+    fp32 s1;
+    uint32 k;
+
+    // 因果保护：最前瞻点 (write_idx - d_int + RC_FIR_HALF_LEN) 必须严格早于当前 write_idx
+    if(delay_f < (fp32)(RC_FIR_HALF_LEN + 2u))
+    {
+        delay_f = (fp32)(RC_FIR_HALF_LEN + 2u);
+    }
+
+    d_int = (uint32)delay_f;
+    frac = delay_f - (fp32)d_int;
+
+    c0 = (write_idx - d_int) & RC_BUF_MASK;
+    s0 = k_rc_fir_half[0] * buf[c0];
+    for(k = 1u; k <= RC_FIR_HALF_LEN; ++k)
+    {
+        s0 += k_rc_fir_half[k] * (buf[(c0 + k) & RC_BUF_MASK] + buf[(c0 - k) & RC_BUF_MASK]);
+    }
+
+    if(frac < 1e-5f)
+    {
+        return s0;
+    }
+
+    c1 = (write_idx - d_int - 1u) & RC_BUF_MASK;
+    s1 = k_rc_fir_half[0] * buf[c1];
+    for(k = 1u; k <= RC_FIR_HALF_LEN; ++k)
+    {
+        s1 += k_rc_fir_half[k] * (buf[(c1 + k) & RC_BUF_MASK] + buf[(c1 - k) & RC_BUF_MASK]);
+    }
+
+    return (1.0f - frac) * s0 + frac * s1;
+}
+
+// 更新公转轴5编码器实测转速（1kHz 周期调用）
+static void RCUpdateRevSpeed(void)
+{
+    int64 mpos_now;
+    int64 dp;
+    fp32 rpm_inst;
+
+    mpos_now = motionrt_getpulmpos(FORCE_TOOL_REV_AXIS);
+    if(_rc_state.rev_mpos_valid == 0)
+    {
+        _rc_state.rev_mpos_last = mpos_now;
+        _rc_state.rev_mpos_valid = 1;
+        _rc_state.rpm_actual_filt = 0.0f;
+        return;
+    }
+
+    dp = mpos_now - _rc_state.rev_mpos_last;
+    _rc_state.rev_mpos_last = mpos_now;
+
+    // 1ms 采样下的瞬时转速：(|dp| / 2^23) * 60000 rpm，并用时间常数约 20ms 的一阶滤波平滑
+    rpm_inst = (fp32)fabs((double)dp) * (60000.0f / FORCE_TOOL_REV_PULSES_PER_REV);
+    _rc_state.rpm_actual_filt = 0.95f * _rc_state.rpm_actual_filt + 0.05f * rpm_inst;
+}
+
+// 并联插入式零相位重复控制：内部完成门控判定、去直流、内模更新与软切入，输出单位为 m
+static fp32 RCCtrlStep(fp32 f_err, fp32 f_remove_tool, uint8 ramp_done, uint8 total_saturated, fp32 rc_out_max)
+{
+    fp32 rpm_cmd;
+    fp32 rpm_err;
+    fp32 e_mean_n;
+    fp32 e_rc;
+    fp32 q_fb;
+    fp32 r_now;
+    fp32 delay_out;
+    fp32 q_out;
+    fp32 ramp_scale;
+    fp32 u_rc;
+    uint32 e_idx;
+    uint32 r_idx;
+
+    if(_rc_para.enable == 0)
+    {
+        if(_rc_state.active != 0 || _rc_state.e_fill_count != 0)
+        {
+            RCResetLearning();
+        }
+        return 0.0f;
+    }
+
+    // 读取公转目标转速指令 TABLE(400)
+    rpm_cmd = (fp32)fabs((double)p_table[FORCE_TABLE_REV_SPEED]);
+
+    // 门控1：目标力斜坡必须完成，且目标转速在合法范围内
+    if(ramp_done == 0 || rpm_cmd < RC_RPM_MIN || rpm_cmd > RC_RPM_MAX)
+    {
+        if(_rc_state.active != 0 || _rc_state.e_fill_count != 0)
+        {
+            RCResetLearning();
+        }
+        return 0.0f;
+    }
+
+    // 门控2：目标转速变化（中途调速）时立即清空记忆，按新周期重新稳速并学习
+    if(_rc_state.rpm_locked > 0.0f && fabs(rpm_cmd - _rc_state.rpm_locked) > 0.5f)
+    {
+        RCResetLearning();
+    }
+
+    // 门控3：校验轴5编码器实测转速是否稳定跟踪目标转速（规避未启转、停机或加速爬坡期）
+    rpm_err = (fp32)fabs(_rc_state.rpm_actual_filt - rpm_cmd);
+    if(rpm_err > _rc_para.rpm_tol_ratio * rpm_cmd)
+    {
+        if(_rc_state.active != 0 || _rc_state.e_fill_count != 0)
+        {
+            RCResetLearning();
+        }
+        return 0.0f;
+    }
+
+    // 首次锁定本次公转转速与精确周期
+    if(_rc_state.rpm_locked <= 0.0f)
+    {
+        _rc_state.rpm_locked = rpm_cmd;
+        _rc_state.period_f = 60000.0f / rpm_cmd;
+        _rc_state.period_int = (uint16)(_rc_state.period_f + 0.5f);
+        if(_rc_state.period_int < (uint16)(RC_FIR_HALF_LEN + 4u))
+        {
+            _rc_state.period_int = (uint16)(RC_FIR_HALF_LEN + 4u);
+        }
+        if(_rc_state.period_int > (uint16)(RC_BUF_SIZE - RC_FIR_HALF_LEN - 4u))
+        {
+            _rc_state.period_int = (uint16)(RC_BUF_SIZE - RC_FIR_HALF_LEN - 4u);
+        }
+    }
+
+    // 维护整周期滑动平均误差（fp64 累加，消除长时间运行的浮点漂移）
+    e_idx = _rc_state.e_write_idx & RC_BUF_MASK;
+    if(_rc_state.e_fill_count >= _rc_state.period_int)
+    {
+        _rc_state.err_sum_n -= (fp64)_rc_state.e_hist[(_rc_state.e_write_idx - _rc_state.period_int) & RC_BUF_MASK];
+    }
+    else
+    {
+        ++_rc_state.e_fill_count;
+    }
+    _rc_state.e_hist[e_idx] = f_err;
+    _rc_state.err_sum_n += (fp64)f_err;
+    ++_rc_state.e_write_idx;
+
+    // 尚未攒满 1 个完整周期前不激活 RC
+    if(_rc_state.e_fill_count < _rc_state.period_int)
+    {
+        return 0.0f;
+    }
+
+    e_mean_n = (fp32)(_rc_state.err_sum_n / (fp64)_rc_state.period_int);
+
+    // 门控4（未激活阶段）：以“整周期平均力误差收敛 + 非脱空接触”判定稳态接触
+    if(_rc_state.active == 0)
+    {
+        if(fabs(e_mean_n) <= _rc_para.mean_err_tol && f_remove_tool > 0.0f)
+        {
+            ++_rc_state.settle_count;
+            if(_rc_state.settle_count >= _rc_para.settle_ticks)
+            {
+                _rc_state.active = 1;
+                _rc_state.ramp_count = 0;
+            }
+        }
+        else
+        {
+            _rc_state.settle_count = 0;
+        }
+        return 0.0f;
+    }
+
+    // 去直流：仅让 RC 学习周期交流分量，直流与慢漂交给 PID 积分项
+    e_rc = f_err - e_mean_n;
+
+    // 内模状态更新：r(k) = gamma * Q(z, z^-1) * r(k - N) + e_rc(k)
+    // 若上一拍总输出触发限幅，则冻结本拍新增误差学习（抗饱和），仅保留衰减记忆
+    q_fb = RCApplyQFilter(_rc_state.r_hist, _rc_state.r_write_idx, _rc_state.period_f);
+    if(total_saturated != 0)
+    {
+        r_now = _rc_para.gamma * q_fb;
+    }
+    else
+    {
+        r_now = _rc_para.gamma * q_fb + e_rc;
+    }
+
+    if(fabs(r_now) > _rc_para.r_state_max)
+    {
+        r_now = (r_now > 0.0f) ? _rc_para.r_state_max : -_rc_para.r_state_max;
+    }
+
+    r_idx = _rc_state.r_write_idx & RC_BUF_MASK;
+    _rc_state.r_hist[r_idx] = r_now;
+
+    // 相位超前零相位输出：u_rc(k) = kr * Q(z, z^-1) * r(k - N + m)
+    delay_out = _rc_state.period_f - (fp32)_rc_para.lead_m;
+    q_out = RCApplyQFilter(_rc_state.r_hist, _rc_state.r_write_idx, delay_out);
+    ++_rc_state.r_write_idx;
+
+    u_rc = _rc_para.kr * q_out;
+
+    // 软切入斜坡：前 ramp_in_ticks 拍从 0 线性过渡到 1
+    if(_rc_para.ramp_in_ticks > 0 && _rc_state.ramp_count < _rc_para.ramp_in_ticks)
+    {
+        ++_rc_state.ramp_count;
+        ramp_scale = (fp32)_rc_state.ramp_count / (fp32)_rc_para.ramp_in_ticks;
+        u_rc *= ramp_scale;
+    }
+
+    if(fabs(u_rc) > rc_out_max)
+    {
+        u_rc = (u_rc > 0.0f) ? rc_out_max : -rc_out_max;
+    }
+
+    return u_rc;
+}
+
+// 保持阶段合流力控：PID + 并联插入式零相位 RC，统一速度与位移限幅，输出单位为 m
+static fp32 ForceHoldCtrl(fp32 f_sensor, fp32 f_ref, fp32 v_max, uint8 ramp_done)
 {
     fp32 f_err = f_sensor - f_ref;
-    fp32 pid_out = _pid_para.kp * f_err + _pid_para.ki * _pid_para.e_acc + _pid_para.kd * (f_err - _pid_para.e_last);
+    fp32 pid_out;
+    fp32 rc_out;
+    fp32 u_raw;
+    fp32 u_total;
+    fp32 d_out;
+    fp32 hold_adj_max;
+    fp32 rc_out_max;
+    uint8 is_saturated = 0;
 
-    fp32 d_out = pid_out - _pid_para.out_last;
+    hold_adj_max = 0.5f * _force_params.adj_max;
+    rc_out_max = _rc_para.out_max_ratio * hold_adj_max;
+
+    // 1. 纯 PID 支路（负责基础稳定、直流与非周期扰动）
+    pid_out = _pid_para.kp * f_err
+              + _pid_para.ki * _pid_para.e_acc
+              + _pid_para.kd * (f_err - _pid_para.e_last);
+
+    // 2. 并联插入式零相位 RC 支路（负责公转周期力波动）
+    //    利用上一拍是否与限幅顶死做抗饱和参考
+    if(fabs(_force_state.u_out_last) >= hold_adj_max - 1e-9f)
+    {
+        is_saturated = 1;
+    }
+    rc_out = RCCtrlStep(f_err, f_sensor, ramp_done, is_saturated, rc_out_max);
+
+    // 3. 合流后统一单周期速度限幅与总位移限幅
+    u_raw = pid_out + rc_out;
+    u_total = u_raw;
+
+    d_out = u_total - _force_state.u_out_last;
     if(fabs(d_out) > v_max)
     {
-        pid_out = _pid_para.out_last + ((d_out > 0.0f) ? v_max : -v_max);
+        u_total = _force_state.u_out_last + ((d_out > 0.0f) ? v_max : -v_max);
+        is_saturated = 1;
     }
-    fp32 pid_adj_max = 0.5f * _force_params.adj_max;
-    if(fabs(pid_out) > pid_adj_max)
+    if(fabs(u_total) > hold_adj_max)
     {
-        pid_out = (pid_out > 0.0f) ? pid_adj_max : -pid_adj_max;
+        u_total = (u_total > 0.0f) ? hold_adj_max : -hold_adj_max;
+        is_saturated = 1;
     }
 
+    // 4. 更新 PID 状态（总输出未饱和，或误差方向有助于退出饱和时才累加积分）
     _pid_para.e_last = f_err;
-    _pid_para.e_acc = _pid_para.e_acc + f_err;
-    if(fabs(_pid_para.e_acc) > _pid_para.ei_max)
+    if(is_saturated == 0 || (u_raw > u_total && f_err < 0.0f) || (u_raw < u_total && f_err > 0.0f))
     {
-        _pid_para.e_acc = (_pid_para.e_acc > 0.0f) ? _pid_para.ei_max : -_pid_para.ei_max;
+        _pid_para.e_acc = _pid_para.e_acc + f_err;
+        if(fabs(_pid_para.e_acc) > _pid_para.ei_max)
+        {
+            _pid_para.e_acc = (_pid_para.e_acc > 0.0f) ? _pid_para.ei_max : -_pid_para.ei_max;
+        }
     }
     _pid_para.out_last = pid_out;
+    _force_state.u_out_last = u_total;
 
-    return  pid_out;
+    return u_total;
 }
 
 
@@ -117,10 +409,23 @@ int CtrlInit(void)
     // pid参数
     // d=15抛光头，kp=5e-5f,ki=5e-7f,kd=5e-8f
     // d=10抛光头，kp=1e-4f,ki=1.2e-6f,kd=0，未整定
-    _pid_para.kp = 5e-5f;     
+    _pid_para.kp = 5e-5f;
     _pid_para.ki = 5e-7f;
     _pid_para.kd = 5e-8f;
     _pid_para.ei_max = 500;
+
+    // 重复控制（并联插入式零相位 RC）C 内调参区
+    // 整定顺序：先保持 kr=1e-5f、gamma=0.96f，试扫 lead_m (4/8/12/16) 找到收敛最快值，再逐步加大 kr (最高约 5e-5f)
+    _rc_para.enable = 1;            // 0=关闭(纯PID)，1=开启重复控制
+    _rc_para.lead_m = 8;            // 相位超前拍数 m (ms)
+    _rc_para.kr = 1.0e-5f;          // 学习增益 (m/N)，保守起步约 0.2*kp
+    _rc_para.gamma = 0.96f;         // 内模遗忘因子 (0.95~0.98)
+    _rc_para.r_state_max = 25.0f;   // 内模状态限幅 (N)
+    _rc_para.out_max_ratio = 0.6f;  // RC 单项输出最大占 0.5*adj_max 的 60%
+    _rc_para.rpm_tol_ratio = 0.03f; // 轴5实测转速稳态门控容差 (±3%)
+    _rc_para.mean_err_tol = 0.2f;   // 整周期平均力误差稳态门控阈值 (N)
+    _rc_para.settle_ticks = 300;    // 门控满足后再等待稳定拍数 (300ms)
+    _rc_para.ramp_in_ticks = 500;   // RC 软切入拍数 (500ms)
 
     // 缓存离散公式系数，周期计算中不再重复求幂和除法
     den = _impedance_para.m + _impedance_para.T * _impedance_para.b
@@ -171,6 +476,7 @@ int CtrlClear(void)
     _force_state.f_ref_effective = 0.0f;
     _force_state.search_pos = 0.0f;
     _force_state.contact_base = 0.0f;
+    _force_state.u_out_last = 0.0f;
     _force_state.contact_count = 0;
     _force_state.flag_contacted = 0;
 
@@ -180,6 +486,8 @@ int CtrlClear(void)
     _pid_para.e_acc = 0.0f;
     _pid_para.e_last = 0.0f;
     _pid_para.out_last = 0.0f;
+
+    memset(&_rc_state, 0, sizeof(_rc_state));
 
     ClearAdjustmentOutput();
     return FORCE_CTRL_OK;
@@ -251,6 +559,9 @@ int ForceCtrlMgr(void)
 
     // 去除随姿态变化的末端工具重力，g_tool为水平放置时的标定值
     f_remove_tool = f_sensor_flt - g_tool * cos(theta);
+
+    // 每周期持续更新公转轴5编码器实测转速，确保接触后立即获得有效测速，无首拍跳变
+    RCUpdateRevSpeed();
 
     if(_force_state.flag_contacted == 0)
     {
@@ -325,9 +636,10 @@ int ForceCtrlMgr(void)
     }
     else
     {
+        uint8 ramp_done = (fabs(_force_state.f_ref_effective - _force_params.f_target) < 1e-3f) ? 1 : 0;
         dz_base = _force_state.contact_base * 1e6f;
         // dz_sensor = ImpedanceCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD);
-        dz_sensor = PIDCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD) * 1e6f;
+        dz_sensor = ForceHoldCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD, ramp_done) * 1e6f;
     }
 
     // 将法向调整量变换到基坐标系，基坐标系 Z 搜索基准直接叠加到 Z 分量，写回BASIC
