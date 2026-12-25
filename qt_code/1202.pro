@@ -17,11 +17,13 @@ SOURCES += \
     protocol/CommandProtocol.cpp \
     protocol/ControllerInfoProtocol.cpp \
     protocol/ControllerProtocol.cpp \
+    protocol/ForceTuneProtocol.cpp \
     protocol/JointProtocol.cpp \
     protocol/ToolProtocol.cpp \
     protocol/TraceProtocol.cpp \
     service/ConnectionService.cpp \
     service/ControllerInfoService.cpp \
+    service/ForceTuneService.cpp \
     service/MotionService.cpp \
     service/ToolService.cpp \
     service/TrajectoryService.cpp \
@@ -41,11 +43,13 @@ HEADERS += \
     protocol/CommandProtocol.h \
     protocol/ControllerInfoProtocol.h \
     protocol/ControllerProtocol.h \
+    protocol/ForceTuneProtocol.h \
     protocol/JointProtocol.h \
     protocol/ToolProtocol.h \
     protocol/TraceProtocol.h \
     service/ConnectionService.h \
     service/ControllerInfoService.h \
+    service/ForceTuneService.h \
     service/MotionService.h \
     service/ToolService.h \
     service/TrajectoryService.h \

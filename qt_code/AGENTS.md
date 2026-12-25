@@ -136,7 +136,8 @@ mingw32-make clean
 | 力控配置 | 410–426 | — | 传感器适配、显示标定与安全限幅 |
 | 水平标定 | 427 | — | g_tool，水平放置时的 Fz 原始码 |
 | 力控调整量 | 428–432 | — | C 写入的 p_adj[0..4] |
-| 力控位姿输入 | 433–437 | — | BASIC 写入的 pose[0..4] |
+| 力控位姿输入 | 433–437 | — | 保留（位姿改由 C 侧直接读 DPOS） |
+| 力控在线调参 | 440–449 | — | 预留 10 槽（当前启用 440–446 对应 Para1–Para7） |
 | 轨迹指令 | 1000–7999 | 50–69 | Trace，10 组 × 100 条 = 1000 条缓冲 |
 | 传感器数据 | 8000+ | 120–122 | 独立传感器 TABLE 环形缓冲（预留） |
 | 状态监控区 | 21000–29449 | — | 机器人状态（header 2 float + 384 帧 × 16 通道，实际占用 21000–27145，力信号不进本区） |
@@ -293,6 +294,7 @@ Result 中的 code 字段按模块范围分配：
   - 3601–3603: ControllerInfoProtocol（readStatusBatch 状态批量读取）
   - 3701–3709: CommandProtocol / MotionService
   - 3801–3813: CommandProtocol / MotionService（Robot Mode，其中 3810–3813 为进出 Robot Mode 的状态校验与回读确认）
+  - 3911–3917: ForceTuneProtocol（力控在线调参 TABLE 读写与回读校验）
 
 ## 测试与调试
 

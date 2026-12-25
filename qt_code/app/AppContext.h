@@ -7,6 +7,7 @@
 #include "protocol/TraceProtocol.h"
 #include "service/ConnectionService.h"
 #include "service/ControllerInfoService.h"
+#include "service/ForceTuneService.h"
 #include "service/MotionService.h"
 #include "service/ToolService.h"
 #include "service/TrajectoryService.h"
@@ -24,6 +25,7 @@ public:
     ConnectionService* connectionService();
     MotionService* motionService();
     ToolService* toolService();
+    ForceTuneService* forceTuneService();
     TrajectoryService* trajectoryService();
     ControllerInfoService* controllerInfoService();
 
@@ -35,6 +37,7 @@ private:
     ControllerInfoProtocol controllerInfoProtocol_;
     ConnectionService connectionService_;
     ToolService toolService_;
+    ForceTuneService forceTuneService_;
     MotionService motionService_;
     TrajectoryService trajectoryService_;
     ControllerInfoService controllerInfoService_;

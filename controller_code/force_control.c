@@ -28,6 +28,148 @@ static fp32 fz_raw;               // 本周期 Fz 有符号原始码
 static uint32 stream_count;       // 高频环形区已提交帧数
 static uint32 stream_write_index; // 高频环形区下一帧写入位置
 
+
+// 判断双精度浮点数是否为有限数（排除 NaN / +/-Inf），不依赖 <math.h> 宏
+static int IsFiniteTableVal(TYPE_TABLE v)
+{
+    return ((v - v) == 0.0) ? 1 : 0;
+}
+
+// =========================================================================
+// 在线调参槽位映射（TABLE[440..449]，预留 10 槽，当前启用 0..3）
+// 注意：ZAux_Direct_GetTable 为 ASCII 4 位小数精度，微小增益统一按 um/N (×1e6) 存储。
+// 更换绑定参数时，同步修改 FORCE_TUNE_PARAM_ACTIVE 与以下两个函数即可：
+//   0 (T440 / Para1): _rc_para.enable     (0=关闭, 非0=开启)
+//   1 (T441 / Para2): _rc_para.lead_m     (ms, uint16)
+//   2 (T442 / Para3): _rc_para.kr * 1e6   (um/N，如 10.0 对应 1e-5 m/N)
+//   3 (T443 / Para4): _rc_para.gamma      (内模遗忘因子)
+//   4..9 (T444..T449): 预留（暂未启用）
+// =========================================================================
+static void ForceTuneWriteDefaultsToTable(void)
+{
+    int i;
+
+    if(p_table == 0)
+    {
+        return;
+    }
+
+    for(i = 0; i < FORCE_TUNE_PARAM_CAPACITY; ++i)
+    {
+        p_table[FORCE_TABLE_TUNE_BEGIN + i] = 0.0;
+    }
+
+    p_table[FORCE_TABLE_TUNE_BEGIN + 0] = (TYPE_TABLE)_rc_para.enable;
+    p_table[FORCE_TABLE_TUNE_BEGIN + 1] = (TYPE_TABLE)_rc_para.lead_m;
+    p_table[FORCE_TABLE_TUNE_BEGIN + 2] = (TYPE_TABLE)(_rc_para.kr * 1e6f);
+    p_table[FORCE_TABLE_TUNE_BEGIN + 3] = (TYPE_TABLE)_rc_para.gamma;
+    // p_table[FORCE_TABLE_TUNE_BEGIN + 4] = (TYPE_TABLE)_rc_para.r_state_max;
+    // p_table[FORCE_TABLE_TUNE_BEGIN + 5] = (TYPE_TABLE)_rc_para.out_max_ratio;
+    // p_table[FORCE_TABLE_TUNE_BEGIN + 6] = (TYPE_TABLE)_rc_para.rpm_tol_ratio;
+}
+
+// 每次力控段初始化（CtrlPara）时从 TABLE 读取调参值。
+// 不设业务上下限，仅做防崩溃底层保护（非 NaN/Inf、uint16 防负数/溢出）。
+static int ForceTuneLoadFromTable(void)
+{
+    TYPE_TABLE raw[FORCE_TUNE_PARAM_ACTIVE];
+    int i;
+
+    if(p_table == 0)
+    {
+        return FORCE_CTRL_ERROR;
+    }
+
+    for(i = 0; i < FORCE_TUNE_PARAM_ACTIVE; ++i)
+    {
+        raw[i] = p_table[FORCE_TABLE_TUNE_BEGIN + i];
+        if(!IsFiniteTableVal(raw[i]))
+        {
+            return FORCE_CTRL_PARAM_ERROR;
+        }
+    }
+
+    if(raw[1] < 0.0 || raw[1] > 65535.0)
+    {
+        return FORCE_CTRL_PARAM_ERROR;
+    }
+
+    // 全部校验通过后一次性写入，避免部分参数生效
+    _rc_para.enable = (raw[0] != 0.0) ? 1u : 0u;
+    _rc_para.lead_m = (uint16)(raw[1] + 0.5);
+    _rc_para.kr     = (fp32)raw[2] * 1e-6f;  // TABLE 单位 um/N -> C 内部 m/N
+    _rc_para.gamma  = (fp32)raw[3];
+    // _rc_para.r_state_max   = (fp32)raw[4];
+    // _rc_para.out_max_ratio = (fp32)raw[5];
+    // _rc_para.rpm_tol_ratio = (fp32)raw[6];
+
+    return FORCE_CTRL_OK;
+}
+
+
+int CtrlInit(void)
+{
+    fp32 den;
+
+    p_table = motionrt_gettableptr();
+    if(p_table == 0)
+    {
+        flag_init = 0;
+        return FORCE_CTRL_ERROR;
+    }
+
+    g_tool = 0.0f;
+
+    // 高频环形区由 C 独占写入，初始化时清零状态并提交空 header
+    fz_raw = 0.0f;
+    stream_count = 0;
+    stream_write_index = 0;
+    p_table[FORCE_STREAM_TABLE_BASE] = 0.0;
+    p_table[FORCE_STREAM_TABLE_BASE + 1] = 0.0;
+
+    // 固定阻抗参数
+    _impedance_para.m = 0.0f;
+    _impedance_para.b = 38500.0f;
+    _impedance_para.k = 5500.0f;
+    _impedance_para.T = 0.001f;
+
+    // pid参数
+    // d=15抛光头，kp=5e-5f,ki=5e-7f,kd=5e-8f
+    // d=10抛光头，kp=2e-5f,ki=1e-7f,kd=2e-8f
+    _pid_para.kp = 2e-5f;
+    _pid_para.ki = 1e-7f;
+    _pid_para.kd = 2e-8f;
+    _pid_para.ui_max = 2.0e-3f;   // 积分最大输出位移2mm（保持阶段同时受0.8*hold_adj_max约束）
+
+    // 重复控制（并联插入式零相位 RC）C 内调参区
+    // 整定顺序：先保持 kr=1e-5f、gamma=0.96f，试扫 lead_m (4/8/12/16) 找到收敛最快值，再逐步加大 kr (最高约 5e-5f)
+    _rc_para.enable = 0;            // 0=关闭(纯PID)，1=开启重复控制
+    _rc_para.lead_m = 20;            // 相位超前拍数 m (ms)
+    _rc_para.kr = 2.0e-5f;          // 学习增益 (m/N)，保守起步约 0.2*kp
+    _rc_para.gamma = 0.96f;         // 内模遗忘因子 (0.95~0.98)
+    _rc_para.r_state_max = 25.0f;   // 内模状态限幅 (N)
+    _rc_para.out_max_ratio = 0.6f;  // RC 单项输出最大占 0.5*adj_max 的 60%
+    _rc_para.rpm_tol_ratio = 0.12f; // 轴5实测转速稳态门控容差 (±12%，覆盖圈内负载波动)
+    _rc_para.mean_err_tol = 0.2f;   // 整周期平均力误差稳态门控阈值 (N)
+    _rc_para.settle_ticks = 300;    // 门控满足后再等待稳定拍数 (300ms)
+    _rc_para.ramp_in_ticks = 500;   // RC 软切入拍数 (500ms)
+
+    // 缓存离散公式系数，周期计算中不再重复求幂和除法
+    den = _impedance_para.m + _impedance_para.T * _impedance_para.b
+          + _impedance_para.T * _impedance_para.T * _impedance_para.k;
+    _impedance_para.c_f = _impedance_para.T * _impedance_para.T / den;
+    _impedance_para.c_e1 = (_impedance_para.T * _impedance_para.b + 2.0f * _impedance_para.m) / den;
+    _impedance_para.c_e2 = _impedance_para.m / den;
+
+    // 将当前绑定的在线调参默认值同步写入 TABLE[440..449]，供 Qt 读取与力控初始化加载
+    ForceTuneWriteDefaultsToTable();
+
+    flag_init = 1;
+    CtrlClear();
+    return FORCE_CTRL_OK;
+}
+
+
 // 清零写回BASIC的五维调整量
 static void ClearAdjustmentOutput(void)
 {
@@ -73,6 +215,19 @@ static fp32 ImpedanceCtrl(fp32 f_sensor, fp32 f_ref, fp32 v_max)
     return e0 * 1e6f;
 }
 
+// 写入 RC 实时诊断状态到 TABLE[447..449]（只读观测，与 Qt 440..446 无冲突）
+static void RCWriteDiag(uint8 state, fp32 u_rc_m)
+{
+    if(p_table == 0)
+    {
+        return;
+    }
+
+    p_table[FORCE_TABLE_RC_DIAG_STATE]  = (TYPE_TABLE)state;
+    p_table[FORCE_TABLE_RC_DIAG_RPM]    = (TYPE_TABLE)_rc_state.rpm_actual_filt;
+    p_table[FORCE_TABLE_RC_DIAG_OUT_UM] = (TYPE_TABLE)(u_rc_m * 1e6f);
+}
+
 // 清零重复控制学习记忆与门控状态（保留轴5编码器测速连续性，不清除 _rc_para 调参）
 static void RCResetLearning(void)
 {
@@ -85,6 +240,7 @@ static void RCResetLearning(void)
     _rc_state.err_sum_n = 0.0;
     memset(_rc_state.e_hist, 0, sizeof(_rc_state.e_hist));
 
+    _rc_state.rpm_err_count = 0;
     _rc_state.settle_count = 0;
     _rc_state.ramp_count = 0;
     _rc_state.active = 0;
@@ -154,9 +310,10 @@ static void RCUpdateRevSpeed(void)
     dp = mpos_now - _rc_state.rev_mpos_last;
     _rc_state.rev_mpos_last = mpos_now;
 
-    // 1ms 采样下的瞬时转速：(|dp| / 2^23) * 60000 rpm，并用时间常数约 20ms 的一阶滤波平滑
+    // 1ms 采样下的瞬时转速：(|dp| / 2^23) * 60000 rpm，时间常数约 200ms (fc≈0.8Hz) 一阶滤波，
+    // 平滑每圈抛光摩擦负载起伏导致的瞬时转速纹波，同时保留停机/调速的快速响应
     rpm_inst = (fp32)fabs((double)dp) * (60000.0f / FORCE_TOOL_REV_PULSES_PER_REV);
-    _rc_state.rpm_actual_filt = 0.95f * _rc_state.rpm_actual_filt + 0.05f * rpm_inst;
+    _rc_state.rpm_actual_filt = 0.995f * _rc_state.rpm_actual_filt + 0.005f * rpm_inst;
 }
 
 // 并联插入式零相位重复控制：内部完成门控判定、去直流、内模更新与软切入，输出单位为 m
@@ -181,6 +338,7 @@ static fp32 RCCtrlStep(fp32 f_err, fp32 f_remove_tool, uint8 ramp_done, uint8 to
         {
             RCResetLearning();
         }
+        RCWriteDiag(0u, 0.0f);
         return 0.0f;
     }
 
@@ -194,6 +352,7 @@ static fp32 RCCtrlStep(fp32 f_err, fp32 f_remove_tool, uint8 ramp_done, uint8 to
         {
             RCResetLearning();
         }
+        RCWriteDiag(1u, 0.0f);
         return 0.0f;
     }
 
@@ -203,15 +362,34 @@ static fp32 RCCtrlStep(fp32 f_err, fp32 f_remove_tool, uint8 ramp_done, uint8 to
         RCResetLearning();
     }
 
-    // 门控3：校验轴5编码器实测转速是否稳定跟踪目标转速（规避未启转、停机或加速爬坡期）
+    // 门控3：校验轴5编码器实测转速是否稳定跟踪目标转速（带防抖，防止圈内瞬时负载抖动误清零）
     rpm_err = (fp32)fabs(_rc_state.rpm_actual_filt - rpm_cmd);
     if(rpm_err > _rc_para.rpm_tol_ratio * rpm_cmd)
     {
-        if(_rc_state.active != 0 || _rc_state.e_fill_count != 0)
+        if(_rc_state.rpm_err_count < RC_RPM_ERR_RESET_TICKS)
+        {
+            ++_rc_state.rpm_err_count;
+        }
+        if(_rc_state.active == 0)
+        {
+            if(_rc_state.rpm_err_count >= RC_RPM_ERR_RESET_TICKS && _rc_state.e_fill_count != 0)
+            {
+                RCResetLearning();
+            }
+            RCWriteDiag(2u, 0.0f);
+            return 0.0f;
+        }
+        if(_rc_state.rpm_err_count >= RC_RPM_ERR_RESET_TICKS)
         {
             RCResetLearning();
+            RCWriteDiag(2u, 0.0f);
+            return 0.0f;
         }
-        return 0.0f;
+        // 已激活且未满防抖阈值时保持相位连续，不中断本拍内模更新
+    }
+    else
+    {
+        _rc_state.rpm_err_count = 0;
     }
 
     // 首次锁定本次公转转速与精确周期
@@ -247,6 +425,7 @@ static fp32 RCCtrlStep(fp32 f_err, fp32 f_remove_tool, uint8 ramp_done, uint8 to
     // 尚未攒满 1 个完整周期前不激活 RC
     if(_rc_state.e_fill_count < _rc_state.period_int)
     {
+        RCWriteDiag(3u, 0.0f);
         return 0.0f;
     }
 
@@ -268,6 +447,7 @@ static fp32 RCCtrlStep(fp32 f_err, fp32 f_remove_tool, uint8 ramp_done, uint8 to
         {
             _rc_state.settle_count = 0;
         }
+        RCWriteDiag(3u, 0.0f);
         return 0.0f;
     }
 
@@ -314,6 +494,7 @@ static fp32 RCCtrlStep(fp32 f_err, fp32 f_remove_tool, uint8 ramp_done, uint8 to
         u_rc = (u_rc > 0.0f) ? rc_out_max : -rc_out_max;
     }
 
+    RCWriteDiag(4u, u_rc);
     return u_rc;
 }
 
@@ -328,6 +509,7 @@ static fp32 ForceHoldCtrl(fp32 f_sensor, fp32 f_ref, fp32 v_max, uint8 ramp_done
     fp32 d_out;
     fp32 hold_adj_max;
     fp32 rc_out_max;
+    fp64 ui_limit;
     uint8 is_saturated = 0;
 
     hold_adj_max = 0.5f * _force_params.adj_max;
@@ -335,7 +517,7 @@ static fp32 ForceHoldCtrl(fp32 f_sensor, fp32 f_ref, fp32 v_max, uint8 ramp_done
 
     // 1. 纯 PID 支路（负责基础稳定、直流与非周期扰动）
     pid_out = _pid_para.kp * f_err
-              + _pid_para.ki * _pid_para.e_acc
+              + (fp32)_pid_para.u_i
               + _pid_para.kd * (f_err - _pid_para.e_last);
 
     // 2. 并联插入式零相位 RC 支路（负责公转周期力波动）
@@ -366,10 +548,20 @@ static fp32 ForceHoldCtrl(fp32 f_sensor, fp32 f_ref, fp32 v_max, uint8 ramp_done
     _pid_para.e_last = f_err;
     if(is_saturated == 0 || (u_raw > u_total && f_err < 0.0f) || (u_raw < u_total && f_err > 0.0f))
     {
-        _pid_para.e_acc = _pid_para.e_acc + f_err;
-        if(fabs(_pid_para.e_acc) > _pid_para.ei_max)
+        ui_limit = (fp64)_pid_para.ui_max;
+        if(ui_limit > 0.8 * (fp64)hold_adj_max)
         {
-            _pid_para.e_acc = (_pid_para.e_acc > 0.0f) ? _pid_para.ei_max : -_pid_para.ei_max;
+            ui_limit = 0.8 * (fp64)hold_adj_max;
+        }
+
+        _pid_para.u_i += (fp64)_pid_para.ki * (fp64)f_err;
+        if(_pid_para.u_i > ui_limit)
+        {
+            _pid_para.u_i = ui_limit;
+        }
+        else if(_pid_para.u_i < -ui_limit)
+        {
+            _pid_para.u_i = -ui_limit;
         }
     }
     _pid_para.out_last = pid_out;
@@ -380,64 +572,6 @@ static fp32 ForceHoldCtrl(fp32 f_sensor, fp32 f_ref, fp32 v_max, uint8 ramp_done
 
 
 
-int CtrlInit(void)
-{
-    fp32 den;
-
-    p_table = motionrt_gettableptr();
-    if(p_table == 0)
-    {
-        flag_init = 0;
-        return FORCE_CTRL_ERROR;
-    }
-
-    g_tool = 0.0f;
-
-    // 高频环形区由 C 独占写入，初始化时清零状态并提交空 header
-    fz_raw = 0.0f;
-    stream_count = 0;
-    stream_write_index = 0;
-    p_table[FORCE_STREAM_TABLE_BASE] = 0.0;
-    p_table[FORCE_STREAM_TABLE_BASE + 1] = 0.0;
-
-    // 固定阻抗参数
-    _impedance_para.m = 0.0f;
-    _impedance_para.b = 38500.0f;
-    _impedance_para.k = 5500.0f;
-    _impedance_para.T = 0.001f;
-
-    // pid参数
-    // d=15抛光头，kp=5e-5f,ki=5e-7f,kd=5e-8f
-    // d=10抛光头，kp=1e-4f,ki=1.2e-6f,kd=0，未整定
-    _pid_para.kp = 5e-5f;
-    _pid_para.ki = 5e-7f;
-    _pid_para.kd = 5e-8f;
-    _pid_para.ei_max = 500;
-
-    // 重复控制（并联插入式零相位 RC）C 内调参区
-    // 整定顺序：先保持 kr=1e-5f、gamma=0.96f，试扫 lead_m (4/8/12/16) 找到收敛最快值，再逐步加大 kr (最高约 5e-5f)
-    _rc_para.enable = 1;            // 0=关闭(纯PID)，1=开启重复控制
-    _rc_para.lead_m = 8;            // 相位超前拍数 m (ms)
-    _rc_para.kr = 1.0e-5f;          // 学习增益 (m/N)，保守起步约 0.2*kp
-    _rc_para.gamma = 0.96f;         // 内模遗忘因子 (0.95~0.98)
-    _rc_para.r_state_max = 25.0f;   // 内模状态限幅 (N)
-    _rc_para.out_max_ratio = 0.6f;  // RC 单项输出最大占 0.5*adj_max 的 60%
-    _rc_para.rpm_tol_ratio = 0.03f; // 轴5实测转速稳态门控容差 (±3%)
-    _rc_para.mean_err_tol = 0.2f;   // 整周期平均力误差稳态门控阈值 (N)
-    _rc_para.settle_ticks = 300;    // 门控满足后再等待稳定拍数 (300ms)
-    _rc_para.ramp_in_ticks = 500;   // RC 软切入拍数 (500ms)
-
-    // 缓存离散公式系数，周期计算中不再重复求幂和除法
-    den = _impedance_para.m + _impedance_para.T * _impedance_para.b
-          + _impedance_para.T * _impedance_para.T * _impedance_para.k;
-    _impedance_para.c_f = _impedance_para.T * _impedance_para.T / den;
-    _impedance_para.c_e1 = (_impedance_para.T * _impedance_para.b + 2.0f * _impedance_para.m) / den;
-    _impedance_para.c_e2 = _impedance_para.m / den;
-
-    flag_init = 1;
-    CtrlClear();
-    return FORCE_CTRL_OK;
-}
 
 int CtrlPara(fp32 f_target, fp32 contact_threshold, fp32 ramp_step, fp32 max_adjust)
 {
@@ -463,6 +597,12 @@ int CtrlPara(fp32 f_target, fp32 contact_threshold, fp32 ramp_step, fp32 max_adj
     // 水平标定值与传感器输入均为原始码，这里统一换算为N
     g_tool = (fp32)p_table[FORCE_TABLE_G_TOOL] * FORCE_SENSOR_SCALE;
 
+    // 每次力控段初始化时从 TABLE[440..446] 加载在线调参值
+    if(ForceTuneLoadFromTable() != FORCE_CTRL_OK)
+    {
+        return FORCE_CTRL_PARAM_ERROR;
+    }
+
     return FORCE_CTRL_OK;
 }
 
@@ -483,11 +623,12 @@ int CtrlClear(void)
     _impedance_para.e1 = 0.0f;
     _impedance_para.e2 = 0.0f;
 
-    _pid_para.e_acc = 0.0f;
+    _pid_para.u_i = 0.0;
     _pid_para.e_last = 0.0f;
     _pid_para.out_last = 0.0f;
 
     memset(&_rc_state, 0, sizeof(_rc_state));
+    RCWriteDiag(0u, 0.0f);
 
     ClearAdjustmentOutput();
     return FORCE_CTRL_OK;
@@ -592,7 +733,7 @@ int ForceCtrlMgr(void)
             _force_state.contact_base = _force_state.search_pos;
             // _impedance_para.e1 = 0.0f;
             // _impedance_para.e2 = 0.0f;
-            // _pid_para.e_acc = 0.0f;
+            // _pid_para.u_i = 0.0;
             // _pid_para.e_last = 0.0f;
             // _pid_para.out_last = 0.0f;
         }
@@ -633,6 +774,7 @@ int ForceCtrlMgr(void)
     {
         dz_base = _force_state.search_pos * 1e6f;
         dz_sensor = 0.0f;
+        RCWriteDiag(0u, 0.0f);
     }
     else
     {

@@ -5,9 +5,11 @@
 #include <QDir>
 #include <QDoubleValidator>
 #include <QIntValidator>
+#include <QLocale>
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QString>
+#include <cmath>
 
 MainWindow::MainWindow(AppContext* context, QWidget *parent)
     : QMainWindow(parent)
@@ -84,6 +86,7 @@ void MainWindow::Init()
     ui->ledit_rotation_speed->setValidator(
         new QDoubleValidator(-kMaxToolSpeedRpm, kMaxToolSpeedRpm, 2, this));
     resetToolUi();
+    initForceTuneUi();
 
     updateMotionModeDisplay();
 
@@ -106,6 +109,8 @@ void MainWindow::Init()
                     if (!ret.ok) {
                         qDebug() << "Start force stream monitor failed:" << ret.message;
                     }
+                    // 连接成功后自动读取控制器当前在线调参值，防止未填写槽位被覆写为 0
+                    readForceTuneParams(false);
                 } else {
                     ctx_->controllerInfoService()->stopAll();
                     ui->label_system_state->setText("Disconnected");
@@ -146,6 +151,14 @@ void MainWindow::Init()
                     for (int i = 0; i < 21; ++i) {
                         statusLabels[i]->setText("-");
                     }
+
+                    // 断线时清空在线调参输入框及脏状态高亮
+                    for (int i = 0; i < kForceTuneActiveCount; ++i) {
+                        if (paraEdits_[i] != nullptr) {
+                            paraEdits_[i]->clear();
+                        }
+                    }
+                    clearForceTuneDirtyState();
                 }
             });
 
@@ -1415,6 +1428,169 @@ void MainWindow::on_btn_g_tool_calib_clicked()
     ui->btn_g_tool_calib->setEnabled(false);
     ui->statusbar->showMessage(
         QString("工具重力标定采样中：0/%1").arg(kForceGToolSampleCount));
+}
+
+// ===================================================================
+// Force Online Tune（力控在线调参：TABLE[440..446]，预留至 449）
+// ===================================================================
+
+void MainWindow::initForceTuneUi()
+{
+    paraEdits_[0] = ui->ledit_para1;
+    paraEdits_[1] = ui->ledit_para2;
+    paraEdits_[2] = ui->ledit_para3;
+    paraEdits_[3] = ui->ledit_para4;
+    paraEdits_[4] = ui->ledit_para5;
+    paraEdits_[5] = ui->ledit_para6;
+    paraEdits_[6] = ui->ledit_para7;
+
+    // 不修改界面标签可见文字（保持 Para1:～Para7:），仅通过 tooltip 提示地址与当前映射
+    QLabel* paraLabels[kForceTuneActiveCount] = {
+        ui->label_63, ui->label_57, ui->label_58,
+        ui->label_59, ui->label_60, ui->label_61, ui->label_62
+    };
+    static const char* kSlotTooltips[kForceTuneActiveCount] = {
+        "TABLE(440) - RC enable (0=关闭, 非0=开启)",
+        "TABLE(441) - RC lead_m (相位超前补偿拍数, ms)",
+        "TABLE(442) - RC kr (学习增益, um/N；默认 10 对应 1e-5 m/N)",
+        "TABLE(443) - RC gamma (内模遗忘因子)",
+        "TABLE(444) - 预留（当前 C 侧未启用）",
+        "TABLE(445) - 预留（当前 C 侧未启用）",
+        "TABLE(446) - 预留（当前 C 侧未启用）"
+    };
+
+    for (int i = 0; i < kForceTuneActiveCount; ++i) {
+        QLineEdit* edit = paraEdits_[i];
+        if (edit == nullptr) continue;
+
+        // 不设业务上下限，允许科学计数法（如 1e-5 / 2e-8）
+        auto* validator = new QDoubleValidator(this);
+        validator->setNotation(QDoubleValidator::ScientificNotation);
+        validator->setLocale(QLocale::c());
+        edit->setValidator(validator);
+
+        const QString tip = QString::fromUtf8(kSlotTooltips[i]);
+        edit->setToolTip(tip);
+        if (paraLabels[i] != nullptr) {
+            paraLabels[i]->setToolTip(tip);
+        }
+
+        // 编辑后浅色高亮，提示尚未点击 Update 同步至控制器
+        connect(edit, &QLineEdit::textEdited, this, [edit]() {
+            edit->setStyleSheet("background-color: #FFF8DC;");
+        });
+    }
+}
+
+void MainWindow::clearForceTuneDirtyState()
+{
+    for (int i = 0; i < kForceTuneActiveCount; ++i) {
+        if (paraEdits_[i] != nullptr) {
+            paraEdits_[i]->setStyleSheet(QString());
+        }
+    }
+}
+
+void MainWindow::readForceTuneParams(bool showErrorDialog)
+{
+    if (!ctx_->connectionService()->isConnected()) {
+        if (showErrorDialog) {
+            QMessageBox::warning(this, "错误", "控制器未连接");
+        }
+        return;
+    }
+
+    QVector<float> params;
+    Result ret = ctx_->forceTuneService()->readParams(params, kForceTuneActiveCount);
+    if (!ret.ok) {
+        qDebug() << "Force tune read failed:" << ret.message;
+        if (showErrorDialog) {
+            QMessageBox::warning(this, "参数读取失败", ret.message);
+        } else {
+            ui->statusbar->showMessage("在线调参自动读取失败: " + ret.message, 5000);
+        }
+        return;
+    }
+
+    QStringList logItems;
+    for (int i = 0; i < kForceTuneActiveCount && i < params.size(); ++i) {
+        // 使用 'g' 格式保留科学计数法与有效数字，避免 1e-5/1e-7 被截断为 0.0000
+        const QString text = QString::number(params[i], 'g', 7);
+        if (paraEdits_[i] != nullptr) {
+            paraEdits_[i]->setText(text);
+        }
+        logItems << QString("P%1=%2").arg(i + 1).arg(text);
+    }
+    clearForceTuneDirtyState();
+
+    qDebug() << "Force tune read TABLE[" << kForceTuneTableBase << ".."
+             << (kForceTuneTableBase + kForceTuneActiveCount - 1) << "]:"
+             << logItems.join(", ");
+    ui->statusbar->showMessage(
+        QString("在线调参已读取 (TABLE %1..%2)")
+            .arg(kForceTuneTableBase)
+            .arg(kForceTuneTableBase + kForceTuneActiveCount - 1),
+        3000);
+}
+
+void MainWindow::updateForceTuneParams()
+{
+    if (!ctx_->connectionService()->isConnected()) {
+        QMessageBox::warning(this, "错误", "控制器未连接");
+        return;
+    }
+
+    QVector<float> params(kForceTuneActiveCount, 0.0f);
+    QStringList logItems;
+    for (int i = 0; i < kForceTuneActiveCount; ++i) {
+        if (paraEdits_[i] == nullptr) continue;
+        const QString text = paraEdits_[i]->text().trimmed();
+        bool ok = false;
+        const float val = text.toFloat(&ok);
+        if (text.isEmpty() || !ok || !std::isfinite(val)) {
+            QMessageBox::warning(this, "参数错误",
+                QString("Para%1 (TABLE %2) 输入无效，请填写合法数字（支持科学计数法，如 1e-5）。")
+                    .arg(i + 1).arg(kForceTuneTableBase + i));
+            paraEdits_[i]->setFocus();
+            paraEdits_[i]->selectAll();
+            return;
+        }
+        params[i] = val;
+        logItems << QString("P%1=%2").arg(i + 1).arg(QString::number(val, 'g', 7));
+    }
+
+    Result ret = ctx_->forceTuneService()->writeParams(params);
+    if (!ret.ok) {
+        QMessageBox::warning(this, "参数更新失败", ret.message);
+        return;
+    }
+
+    // 规范化回显并清除脏高亮
+    for (int i = 0; i < kForceTuneActiveCount; ++i) {
+        if (paraEdits_[i] != nullptr) {
+            paraEdits_[i]->setText(QString::number(params[i], 'g', 7));
+        }
+    }
+    clearForceTuneDirtyState();
+
+    qDebug() << "Force tune updated TABLE[" << kForceTuneTableBase << ".."
+             << (kForceTuneTableBase + kForceTuneActiveCount - 1) << "]:"
+             << logItems.join(", ");
+    ui->statusbar->showMessage(
+        QString("在线调参已更新至 TABLE[%1..%2]（下一次力控初始化生效）")
+            .arg(kForceTuneTableBase)
+            .arg(kForceTuneTableBase + kForceTuneActiveCount - 1),
+        5000);
+}
+
+void MainWindow::on_btn_para_update_clicked()
+{
+    updateForceTuneParams();
+}
+
+void MainWindow::on_btn_para_read_clicked()
+{
+    readForceTuneParams(true);
 }
 
 

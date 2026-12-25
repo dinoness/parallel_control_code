@@ -72,6 +72,14 @@ constexpr int kForceAdjTableBase    = 428;  // TABLE(428..432)：dx,dy,dz,dphi,d
 constexpr int kForcePoseTableBase   = 433;  // TABLE(433..437)：x,y,z,phi,theta
 
 // ===================================================================
+// 力控在线调参（与 controller_code/force_control.h & global_config.bas 同步）
+// ===================================================================
+
+constexpr int kForceTuneTableBase     = 440;  // TABLE(440..449)，共预留 10 个槽位
+constexpr int kForceTuneTableCapacity = 10;   // 预留总槽位数
+constexpr int kForceTuneActiveCount   = 7;    // 当前界面启用槽位数（Para1..Para7 -> TABLE[440..446]）
+
+// ===================================================================
 // End Tool（末端工具）
 // ===================================================================
 

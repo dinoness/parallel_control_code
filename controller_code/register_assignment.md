@@ -123,7 +123,12 @@ MODBUS_REG（位寄存器）0~7999
 427，水平放置时采集的 Fz 原始码 `g_tool`；`CtrlPara` 在每段力控开始前读取并换算为 N；掉电持久化备份在 VR(0)（原 FLASH 块 1 已废弃）
 428-432，C 写入 BASIC 的五维调整量 `p_adj[0..4]`：dx、dy、dz、dphi、dtheta
 433-437，保留（原为 BASIC→C 位姿中转，已改为 C 侧 `motionrt_getpuldpos` 直接读取轴 9/10 的 DPOS，不再经 TABLE）
-438-999，预留（原自转运行电流参数已废弃）
+438-439，预留
+440-449，力控在线调参区（预留 10 个槽位，当前 C 侧启用 440-443 对应 Qt 的 Para1..Para4；开机 `CtrlInit()` 写入 C 默认值，每次力控段初始化 `CtrlPara()` 读取生效，热路径不读本区）
+  - 440 (Para1)=`_rc_para.enable`（0=关，非0=开）、441 (Para2)=`_rc_para.lead_m` (ms)、442 (Para3)=`_rc_para.kr * 1e6` (um/N，规避 ZAux TABLE 4 位小数截断，默认 10 对应 1e-5 m/N)、443 (Para4)=`_rc_para.gamma`、444-446=预留
+  - 447-449=RC 实时诊断只读槽（C 侧每周期写入，Qt 仅读写 440-446 无冲突）：447=RC 状态码（0=关/搜索，1=门控1拦截，2=门控3测速拦截，3=攒周期/稳态等待，4=已激活）、448=轴5实测滤波转速 `rpm_actual_filt` (rpm)、449=RC 当前输出 `u_rc` (um)
+  - 更换槽位绑定时只需同步修改 `force_control.h` 的 `FORCE_TUNE_PARAM_ACTIVE` 与 `force_control.c` 中的 `ForceTuneWriteDefaultsToTable()` / `ForceTuneLoadFromTable()`
+450-999，预留（原自转运行电流参数已废弃）
   - 公转为 EtherCAT 第 6 个从站、轴号 5，ATYPE=66、DRIVE_PROFILE=20，通过 DAC 调速，DAC=0 停止
   - EK1100 与 EL3702 分别为节点 6、7，均不占用电机轴号；总线期望设备数为 8，电机轴数仍为 6
   - EtherCAT 速度模式的 DAC 单位为脉冲数/秒；23 位编码器直驱且无额外电子齿轮缩放时，每转 8388608 脉冲

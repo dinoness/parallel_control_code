@@ -5,6 +5,7 @@
 
 #include <QElapsedTimer>
 #include <QFile>
+#include <QLineEdit>
 #include <QTextStream>
 
 #include "./app/AppContext.h"
@@ -76,6 +77,10 @@ private slots:
     void on_btn_re_and_ro_clicked();
     void on_btn_g_tool_calib_clicked();
 
+    // Force Online Tune（力控在线调参）
+    void on_btn_para_update_clicked();
+    void on_btn_para_read_clicked();
+
     // Control
     void on_btn_pause_resume_clicked();
     void on_btn_stop_clicked();
@@ -127,6 +132,12 @@ private:
     // ── 数据保存 ──────────────────────────────────────
     void stopDataSave();  // 停止录制并复位 UI（关闭文件、按钮/状态复原）
 
+    // ── 力控在线调参 ──────────────────────────────────
+    void initForceTuneUi();
+    void readForceTuneParams(bool showErrorDialog);
+    void updateForceTuneParams();
+    void clearForceTuneDirtyState();
+
     Ui::MainWindow *ui;
     AppContext* ctx_;
 
@@ -148,6 +159,9 @@ private:
     QFile dataSaveFile_;
     QTextStream dataSaveStream_;
     QElapsedTimer dataSaveFlushTimer_;  // flush 节流：每秒落盘一次
+
+    // ── 力控在线调参 ──────────────────────────────────
+    QLineEdit* paraEdits_[kForceTuneActiveCount] = {};
 };
 
 #endif // MAINWINDOW_H

@@ -18,13 +18,13 @@
 clc; clear; close all;
 
 %% 位姿与时间参数
-start_pos = [0, -20, -832];        % 力控理论位置 (mm)
+start_pos = [0, 0, -875];        % 力控理论位置 (mm)
 final_pos = [0, 0, -800];        % 最终位置 (mm)
 phi       = 0;                   % 绕 Z 轴转角 (°)
 theta     = 0;                   % 绕 Y 轴转角 (°)
 phi_touch = 0;                   % 力控段方位角 (°)
 theta_touch = 0;                 % 力控段倾角 (°)
-hold_time = 30;                  % 力控保持时间 (s)
+hold_time = 90;                  % 力控保持时间 (s)
 dt        = 1e-3;                % PT 指令周期 (s)
 
 %% 力控参数（上机前请根据传感器标定和试验要求确认）

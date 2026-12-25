@@ -29,6 +29,14 @@
 #define FORCE_TABLE_G_TOOL            427
 #define FORCE_TABLE_ADJ_BEGIN         428
 // 433-437 保留：位姿改由 C 侧 motionrt_getpuldpos 直接读取，不再经 TABLE 中转
+// 在线调参区（TABLE[440..449]，预留 10 槽，当前 C 侧启用前 4 槽，与 global_config.bas 同步）
+#define FORCE_TABLE_TUNE_BEGIN        440
+#define FORCE_TUNE_PARAM_CAPACITY     10
+#define FORCE_TUNE_PARAM_ACTIVE       4
+// RC 实时诊断只读槽（借用 TABLE[447..449]，Qt 仅读写 440..446，无冲突）
+#define FORCE_TABLE_RC_DIAG_STATE     447   // 0=关闭, 1=门控1拦截, 2=门控3测速拦截, 3=攒周期/稳态等待, 4=已激活
+#define FORCE_TABLE_RC_DIAG_RPM       448   // 轴5实测滤波转速 (rpm)
+#define FORCE_TABLE_RC_DIAG_OUT_UM    449   // RC 当前输出 (um)
 
 // 公转轴编码器参数（与 global_config.bas 中 TOOL_REVOLUTION_AXIS / TOOL_REV_PULSES_PER_REV 同步）
 #define FORCE_TOOL_REV_AXIS           5u
@@ -41,6 +49,7 @@
 #define RC_FIR_HALF_LEN               30u   // 61 点对称零相位低通 FIR (fc≈15Hz, 避开 20-22Hz 模态)
 #define RC_RPM_MIN                    35.0f
 #define RC_RPM_MAX                    305.0f
+#define RC_RPM_ERR_RESET_TICKS        50u   // 门控3测速连续超限该拍数(ms)后才复位 RC，防瞬时负载波动误清零
 
 // 以下地址与 global_config.bas 一一对应，任何一侧修改另一侧必须同步
 // 力传感器适配参数区（TABLE_FORCE_CFG_BEGIN）
@@ -86,23 +95,23 @@ typedef struct
     fp32 ki;
     fp32 kd;
 
-    fp32 ei_max;
+    fp32 ui_max;     // 积分项最大输出位移，单位m（直接限积分输出，避免小ki下稳态行程被锁死）
 
     fp32 e_last;
-    fp32 e_acc;
+    fp64 u_i;        // 积分输出位移累加值，单位m（fp64避免小ki累加时的浮点舍入死区）
     fp32 out_last;
 }PIDParams;
 
 typedef struct
 {
-    // 重复控制可调参数（在 CtrlInit 中配置，CtrlClear 不清除）
+    // 重复控制可调参数（CtrlInit 设默认值并写入 TABLE[440..449]，每次 CtrlPara 从 TABLE 读取，CtrlClear 不清除）
     uint8  enable;            // 0=关闭(纯PID), 1=开启并联插入式零相位 RC
     uint16 lead_m;            // 相位超前补偿拍数 m (ms)，典型 4~16
     fp32   kr;                // 学习增益 (m/N)，建议从 1e-5f (约 0.2*kp) 起步
     fp32   gamma;             // 内模遗忘因子，建议 0.95f~0.98f
     fp32   r_state_max;       // 内模状态限幅 (N)，防止长期累加发散
     fp32   out_max_ratio;     // RC 单项输出占总保持限幅 (0.5*adj_max) 的最大比例，如 0.6f
-    fp32   rpm_tol_ratio;     // 轴5实测转速允许相对误差（如 0.03f 表示 ±3%）
+    fp32   rpm_tol_ratio;     // 轴5实测转速允许相对误差（如 0.12f 表示 ±12%）
     fp32   mean_err_tol;      // 整周期平均力误差稳态门控阈值 (N)，如 0.2f
     uint16 settle_ticks;      // 满足全部门控条件后再等待的稳定拍数 (ms)
     uint16 ramp_in_ticks;     // RC 激活后输出软切入拍数 (ms)，避免阶跃冲击
@@ -125,6 +134,7 @@ typedef struct
     fp32   e_hist[RC_BUF_SIZE];
 
     // 门控与软切入状态
+    uint16 rpm_err_count;
     uint16 settle_count;
     uint16 ramp_count;
     uint8  active;

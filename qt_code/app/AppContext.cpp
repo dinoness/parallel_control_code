@@ -8,6 +8,7 @@ AppContext::AppContext()
       controllerInfoProtocol_(&driver_),
       connectionService_(&driver_),
       toolService_(&driver_),
+      forceTuneService_(&driver_),
       motionService_(&driver_, &commandProtocol_, &traceProtocol_),
       trajectoryService_(&driver_, &traceProtocol_, "../../trace_data/"),
       controllerInfoService_(&controllerInfoProtocol_)
@@ -47,6 +48,11 @@ MotionService* AppContext::motionService()
 ToolService* AppContext::toolService()
 {
     return &toolService_;
+}
+
+ForceTuneService* AppContext::forceTuneService()
+{
+    return &forceTuneService_;
 }
 
 TrajectoryService* AppContext::trajectoryService()
