@@ -132,6 +132,10 @@ private:
     // ── 数据保存 ──────────────────────────────────────
     void stopDataSave();  // 停止录制并复位 UI（关闭文件、按钮/状态复原）
 
+    // ── 控制器重启 / 断线状态复位 ─────────────────────
+    void resetStatusLabels();
+    void handleControllerRestarted();
+
     // ── 力控在线调参 ──────────────────────────────────
     void initForceTuneUi();
     void readForceTuneParams(bool showErrorDialog);
@@ -162,6 +166,7 @@ private:
 
     // ── 力控在线调参 ──────────────────────────────────
     QLineEdit* paraEdits_[kForceTuneActiveCount] = {};
+    bool pendingReloadForceTune_ = false;
 };
 
 #endif // MAINWINDOW_H

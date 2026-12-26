@@ -228,12 +228,33 @@ Result ControllerInfoProtocol::readStatusBatch(quint64& lastFrameCounter,
                 .arg(kStatusHeaderFloats).arg(header.size()));
     }
 
-    // frame_counter 由 float64 转 quint64
-    quint64 fc = static_cast<quint64>(static_cast<double>(header[0]));
+    // frame_counter 由 float64 转 quint64（防止异常负值）
+    quint64 fc = (header[0] > 0.0f)
+                     ? static_cast<quint64>(static_cast<double>(header[0]))
+                     : 0;
 
-    // 2. frame_counter=0 表示控制器尚未开始采样；无新帧时返回空 batch
-    if (fc == 0 || fc <= lastFrameCounter) {
+    // 2. frame_counter=0 表示控制器尚未开始采样（或刚重启清零 TABLE）
+    if (fc == 0) {
+        if (lastFrameCounter > 0) {
+            qDebug() << "ControllerInfoProtocol: status counter cleared ("
+                     << lastFrameCounter << "-> 0), controller restarted";
+            lastFrameCounter = 0;
+            batch.restarted = true;
+        }
         return Result::success();
+    }
+
+    // 无新帧时返回空 batch
+    if (fc == lastFrameCounter) {
+        return Result::success();
+    }
+
+    // 帧号回退说明控制器已重启并重新开始计数，复位本地帧号并按首次连接重新同步
+    if (fc < lastFrameCounter) {
+        qDebug() << "ControllerInfoProtocol: status counter reset ("
+                 << lastFrameCounter << "->" << fc << "), resyncing";
+        lastFrameCounter = 0;
+        batch.restarted = true;
     }
 
     // 3. 计算本次读取的起止帧号
@@ -326,9 +347,26 @@ Result ControllerInfoProtocol::readForceStreamBatch(quint64& lastFrameCounter,
         return Result::fail(3602, "高频Fz header数据不足");
     }
 
-    const quint64 newest = static_cast<quint64>(static_cast<double>(header[0]));
-    if (newest == 0 || newest <= lastFrameCounter) {
+    const quint64 newest = (header[0] > 0.0f)
+                               ? static_cast<quint64>(static_cast<double>(header[0]))
+                               : 0;
+    if (newest == 0) {
+        if (lastFrameCounter > 0) {
+            qDebug() << "ControllerInfoProtocol: force stream counter cleared ("
+                     << lastFrameCounter << "-> 0), controller restarted";
+            lastFrameCounter = 0;
+            batch.restarted = true;
+        }
         return Result::success();
+    }
+    if (newest == lastFrameCounter) {
+        return Result::success();
+    }
+    if (newest < lastFrameCounter) {
+        qDebug() << "ControllerInfoProtocol: force stream counter reset ("
+                 << lastFrameCounter << "->" << newest << "), resyncing";
+        lastFrameCounter = 0;
+        batch.restarted = true;
     }
 
     const quint64 oldestAvailable =

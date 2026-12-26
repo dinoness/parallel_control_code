@@ -132,7 +132,7 @@ void ControllerInfoWorker::pollStatusOnce()
         emit monitorError(ret);
         return;
     }
-    if (!batch.frames.isEmpty()) emit statusBatchReceived(batch);
+    if (!batch.frames.isEmpty() || batch.restarted) emit statusBatchReceived(batch);
 }
 
 void ControllerInfoWorker::pollForceStreamOnce()
@@ -144,5 +144,5 @@ void ControllerInfoWorker::pollForceStreamOnce()
         emit monitorError(ret);
         return;
     }
-    if (!batch.frames.isEmpty()) emit forceStreamBatchReceived(batch);
+    if (!batch.frames.isEmpty() || batch.restarted) emit forceStreamBatchReceived(batch);
 }

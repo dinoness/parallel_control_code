@@ -136,23 +136,10 @@ void MainWindow::Init()
                     resetToolUi();
 
                     // 断线时复位机器人状态显示 label
-                    QLabel* statusLabels[21] = {
-                        ui->label_dL_J1, ui->label_dL_J2, ui->label_dL_J3,
-                        ui->label_dL_J4, ui->label_dL_J5,
-                        ui->label_ee_fx, ui->label_ee_fy,
-                        ui->label_ee_fz, ui->label_ee_mx,
-                        ui->label_ee_my, ui->label_ee_mz,
-                        ui->label_motor_torque1, ui->label_motor_torque2,
-                        ui->label_motor_torque3, ui->label_motor_torque4,
-                        ui->label_motor_torque5,
-                        ui->label_ee_x, ui->label_ee_y, ui->label_ee_z,
-                        ui->label_ee_phi, ui->label_ee_theta
-                    };
-                    for (int i = 0; i < 21; ++i) {
-                        statusLabels[i]->setText("-");
-                    }
+                    resetStatusLabels();
 
                     // 断线时清空在线调参输入框及脏状态高亮
+                    pendingReloadForceTune_ = false;
                     for (int i = 0; i < kForceTuneActiveCount; ++i) {
                         if (paraEdits_[i] != nullptr) {
                             paraEdits_[i]->clear();
@@ -166,6 +153,12 @@ void MainWindow::Init()
     connect(ctx_->controllerInfoService(), &ControllerInfoService::stateUpdated,
             this, [this](const ControllerStateSnapshot& snapshot) {
                 ui->label_system_state->setText(snapshot.systemStateText);
+
+                if (snapshot.systemState == kSysBoot
+                    || snapshot.systemState == kSysBusInit) {
+                    // 控制器重新启动/初始化期间，标记待新程序采样就绪后重读在线调参
+                    pendingReloadForceTune_ = true;
+                }
 
                 if (snapshot.systemState == kSysError
                     || snapshot.systemState == kSysEstop) {
@@ -199,6 +192,20 @@ void MainWindow::Init()
     // ── 1kHz高频Fz：工具重力标定与数据保存共用连续原始帧 ──
     connect(ctx_->controllerInfoService(), &ControllerInfoService::forceStreamBatchReceived,
             this, [this](const ForceStreamBatch& batch) {
+                if (batch.restarted) {
+                    handleControllerRestarted();
+                    if (batch.frames.isEmpty()) {
+                        ui->label_ee_fz->setText("-");
+                        return;
+                    }
+                }
+                if (batch.frames.isEmpty()) return;
+
+                if (pendingReloadForceTune_) {
+                    pendingReloadForceTune_ = false;
+                    readForceTuneParams(false);
+                }
+
                 if (batch.overflow) {
                     qDebug() << "Force stream overflow, dropped:" << batch.droppedFrames;
                     if (gToolCalibrating_) {
@@ -272,6 +279,31 @@ void MainWindow::Init()
     // ── 机器人状态数据显示 ────────────────────────────
     connect(ctx_->controllerInfoService(), &ControllerInfoService::statusBatchReceived,
             this, [this](const StatusTableBatch& batch) {
+                if (batch.restarted) {
+                    handleControllerRestarted();
+                    if (batch.frames.isEmpty()) {
+                        QLabel* stateLabels[15] = {
+                            ui->label_dL_J1, ui->label_dL_J2, ui->label_dL_J3,
+                            ui->label_dL_J4, ui->label_dL_J5,
+                            ui->label_motor_torque1, ui->label_motor_torque2,
+                            ui->label_motor_torque3, ui->label_motor_torque4,
+                            ui->label_motor_torque5,
+                            ui->label_ee_x, ui->label_ee_y, ui->label_ee_z,
+                            ui->label_ee_phi, ui->label_ee_theta
+                        };
+                        for (int i = 0; i < 15; ++i) {
+                            stateLabels[i]->setText("-");
+                        }
+                        return;
+                    }
+                }
+                if (batch.frames.isEmpty()) return;
+
+                if (pendingReloadForceTune_) {
+                    pendingReloadForceTune_ = false;
+                    readForceTuneParams(false);
+                }
+
                 // 只显示最新一帧
                 const StatusSampleFrame& frame = batch.frames.last();
 
@@ -1696,4 +1728,71 @@ void MainWindow::stopDataSave()
     ui->cbox_data_save_mode->setEnabled(true);
     ui->btn_data_save->setText("START");
     ui->label_data_save_status->setText("OFF");
+}
+
+void MainWindow::resetStatusLabels()
+{
+    QLabel* statusLabels[21] = {
+        ui->label_dL_J1, ui->label_dL_J2, ui->label_dL_J3,
+        ui->label_dL_J4, ui->label_dL_J5,
+        ui->label_ee_fx, ui->label_ee_fy,
+        ui->label_ee_fz, ui->label_ee_mx,
+        ui->label_ee_my, ui->label_ee_mz,
+        ui->label_motor_torque1, ui->label_motor_torque2,
+        ui->label_motor_torque3, ui->label_motor_torque4,
+        ui->label_motor_torque5,
+        ui->label_ee_x, ui->label_ee_y, ui->label_ee_z,
+        ui->label_ee_phi, ui->label_ee_theta
+    };
+    for (int i = 0; i < 21; ++i) {
+        statusLabels[i]->setText("-");
+    }
+}
+
+void MainWindow::handleControllerRestarted()
+{
+    qDebug() << "MainWindow: controller soft restart detected, resyncing UI state";
+    pendingReloadForceTune_ = true;
+
+    bool notified = false;
+    if (dataSaving_) {
+        stopDataSave();
+        ui->statusbar->showMessage("检测到控制器重启，数据录制已停止", 5000);
+        notified = true;
+    }
+
+    if (gToolCalibrating_) {
+        gToolCalibrating_ = false;
+        gToolRawSum_ = 0.0;
+        gToolSampleCount_ = 0;
+        ui->btn_g_tool_calib->setEnabled(true);
+        ui->statusbar->showMessage("检测到控制器重启，工具重力标定已取消", 5000);
+        notified = true;
+    }
+
+    if (ctx_->trajectoryService()->isSending()) {
+        ctx_->trajectoryService()->stopSendThread(3000);
+    }
+
+    if (currentMotionMode_ != MotionMode::None || traceThreadOpened_) {
+        resetMotionModeUi();
+    }
+
+    if (paused_) {
+        paused_ = false;
+        ui->btn_pause_resume->setText("PAUSE");
+    }
+
+    if (robotModeActive_) {
+        robotModeActive_ = false;
+        updateRobotModeButtons();
+    }
+
+    if (revolutionRunning_ || rotationRunning_) {
+        resetToolUi();
+    }
+
+    if (!notified) {
+        ui->statusbar->showMessage("检测到控制器重启，正在重新同步状态数据...", 3000);
+    }
 }

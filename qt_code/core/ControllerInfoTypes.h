@@ -73,6 +73,7 @@ struct StatusTableBatch
 {
     QVector<StatusSampleFrame> frames;
     bool overflow = false;       // 环形区被覆盖
+    bool restarted = false;      // 检测到控制器重启（帧号归零或回退）
     quint64 droppedFrames = 0;   // 丢帧数
     QDateTime timestamp;
 };
@@ -91,6 +92,7 @@ struct ForceStreamBatch
 {
     QVector<ForceStreamFrame> frames;
     bool overflow = false;
+    bool restarted = false;      // 检测到控制器重启（帧号归零或回退）
     quint64 droppedFrames = 0;
     QDateTime timestamp;
 };
