@@ -121,6 +121,23 @@ GLOBAL force_sensor_status  ' 传感器有效、无效、断流、过力状态
 GLOBAL force_last_sample_count ' 上一次硬件采样序号
 GLOBAL force_stale_ticks    ' 硬件采样序号未更新的连续周期数
 
+' CTRL 恒力保持与轨迹内工具异步握手变量（SERVO_CYCLE 与主循环解耦）
+GLOBAL force_hold_remain       ' CMD_FORCE_HOLD 剩余维持拍数 (ms)
+GLOBAL ctrl_tool_req           ' 0=无请求, 1=请求启动工具, 2=请求停止工具
+GLOBAL ctrl_tool_ack           ' 主循环完成工具请求后置 1
+GLOBAL ctrl_tool_err           ' 主循环处理工具请求返回的错误码
+GLOBAL ctrl_tool_action        ' 当前等待的工具动作：1=启动, 2=停止
+GLOBAL ctrl_tool_rev_cmd       ' 轨迹请求公转转速 (rpm, 0=不操作)
+GLOBAL ctrl_tool_rot_cmd       ' 轨迹请求自转转速 (rpm, 0=不操作)
+GLOBAL ctrl_tool_stop_mask     ' 轨迹停止掩码：0/3=全停, 1=仅公转, 2=仅自转
+GLOBAL ctrl_tool_wait_flag     ' 0=握手完成即推进, 1=等待稳速/停转到位
+GLOBAL ctrl_tool_timeout       ' 工具等待超时拍数 (ms)
+GLOBAL ctrl_tool_elapsed       ' 工具等待已耗拍数 (ms)
+GLOBAL ctrl_tool_return_state  ' 工具等待结束后恢复的 exec_state (EXEC_NORMAL/EXEC_FORCE)
+GLOBAL ctrl_tool_wait_idle     ' 普通段触发工具前是否需等待运动缓冲 IDLE
+GLOBAL ctrl_tool_rev_tol       ' 公转稳速判定容差 (rpm)
+GLOBAL ctrl_tool_rev_settle    ' 公转稳速连续达标拍数 (ms)
+
 ctrl_running = 0
 
 '' ==========  开启中断功能  ==========
@@ -143,28 +160,16 @@ WHILE 1
     ' 3. 监控当前任务
     SMF_DISPATCH(system_state, cur_event)
 
-    ' 自转梯度加速：每主循环(约100ms)变化20rpm，不阻塞停止和急停
-    IF rotation_running <> 0 AND rotation_speed_rpm <> rotation_target_rpm THEN
-        IF rotation_speed_rpm < rotation_target_rpm THEN
-            rotation_speed_rpm = rotation_speed_rpm + TOOL_ROT_RAMP_STEP
-            IF rotation_speed_rpm > rotation_target_rpm THEN
-                rotation_speed_rpm = rotation_target_rpm
-            ENDIF
-        ELSE
-            rotation_speed_rpm = rotation_speed_rpm - TOOL_ROT_RAMP_STEP
-            IF rotation_speed_rpm < rotation_target_rpm THEN
-                rotation_speed_rpm = rotation_target_rpm
-            ENDIF
-        ENDIF
-        PWM_FREQ(TOOL_ROT_PULSE_OUT) = ABS(rotation_speed_rpm) * TOOL_ROT_PULSES_PER_REV / 60.0
-        PRINT "[TOOL] 自转梯度，当前rpm =", rotation_speed_rpm
+    ' 4. 处理 CTRL 轨迹发起的工具启停请求（安全上下文，不阻塞 1kHz 中断）
+    IF ctrl_tool_req <> 0 THEN
+        TOOL_HANDLE_CTRL_REQ()
     ENDIF
 
-    ' 4. 写状态反馈
+    ' 5. 写状态反馈
     MODBUS_REG(REG_SYSTEM_STATE) = system_state' 系统状态
     MODBUS_REG(REG_MOTION_MODE) = motion_mode  ' 运动模式
     MODBUS_REG(REG_ACTIVE_TASK) = active_task  ' 当前正在执行的任务
 
-    DELAY(100)
+    DELAY(10)
 
 WEND

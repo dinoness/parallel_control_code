@@ -4,9 +4,10 @@
 ' 1. 全工程仅 TASK_CTRL 注册一个 INT_CYCLE。SERVO_CYCLE 每周期依次执行：
 '    力传感器采集 -> CTRL 混合轨迹步进 -> 状态采样上传。
 ' 2. TRAJ_MOVE 仍负责普通 Trace；EVENT_CTRL 启动本文件的混合轨迹执行器。
-' 3. 普通段支持 MOVE/MOVEABS/MOVE_PT/MOVE_PTABS/MOVE_DELAY。
-'    CMD_FORCE_CFG 后等待普通运动完成，再进入力控段；力控段仅接受 PT 指令、
-'    FORCE_CFG 和 FORCE_OFF。CMD_NONE 前必须显式 FORCE_OFF。
+' 3. 普通段支持 MOVE/MOVEABS/MOVE_PT/MOVE_PTABS/MOVE_DELAY/TOOL_START/TOOL_STOP。
+'    CMD_FORCE_CFG 后等待普通运动完成，再进入力控段；力控段支持 PT/PTABS、
+'    FORCE_WAIT_READY、FORCE_HOLD、TOOL_START/STOP、FORCE_CFG 和 FORCE_OFF。
+'    CMD_NONE 前必须显式 FORCE_OFF。
 ' 4. 力控段内部统一维护 nominal_pos，最终使用 ticks=1 的 MOVE_PTABS 输出
 '    nominal_pos + adj_pos，避免相对 PT 重复累加修正量。
 ' 5. EL3702 通过标准 AIN 和 TABLE 410-426 适配，力控算法逐步迁移至C；
@@ -17,6 +18,7 @@
 GLOBAL SUB STATUS_INIT()
     DEFINE_CFUNC cfunc_ctrl_init INT CtrlInit()
     DEFINE_CFUNC cfunc_ctrl_para INT CtrlPara(FLOAT f_target, FLOAT contact_threshold, FLOAT ramp_step, FLOAT max_adjust)
+    DEFINE_CFUNC cfunc_force_wait_cfg INT ForceWaitCfg(FLOAT force_tol, FLOAT settle_ms, FLOAT timeout_ms)
     DEFINE_CFUNC cfunc_ctrl_clear INT CtrlClear()
     DEFINE_CFUNC cfunc_force_sample INT ForceSample()
     DEFINE_CFUNC cfunc_force_mgr INT ForceCtrlMgr()
@@ -45,6 +47,21 @@ GLOBAL SUB STATUS_INIT()
     force_prev_error = 0
     buffer_wait_ticks = 0
     has_target = 0
+    force_hold_remain = 0
+    ctrl_tool_req = 0
+    ctrl_tool_ack = 0
+    ctrl_tool_err = ERR_OK
+    ctrl_tool_action = 0
+    ctrl_tool_rev_cmd = 0
+    ctrl_tool_rot_cmd = 0
+    ctrl_tool_stop_mask = 0
+    ctrl_tool_wait_flag = 0
+    ctrl_tool_timeout = 0
+    ctrl_tool_elapsed = 0
+    ctrl_tool_return_state = EXEC_NORMAL
+    ctrl_tool_wait_idle = 0
+    ctrl_tool_rev_tol = 5.0
+    ctrl_tool_rev_settle = 0
 
     force_sensor_status = FORCE_SENSOR_DISABLED
     force_last_sample_count = -1
@@ -185,6 +202,14 @@ GLOBAL SUB CTRL_MOVE()
     force_contact_count = 0
     force_prev_error = 0
     buffer_wait_ticks = 0
+    force_hold_remain = 0
+    ctrl_tool_req = 0
+    ctrl_tool_ack = 0
+    ctrl_tool_err = ERR_OK
+    ctrl_tool_action = 0
+    ctrl_tool_wait_idle = 0
+    ctrl_tool_elapsed = 0
+    ctrl_tool_rev_settle = 0
     FOR i = 0 TO 4
         adj_pos(i) = 0
     NEXT
@@ -197,7 +222,7 @@ GLOBAL SUB CTRL_MOVE()
     ctrl_running = 1
 END SUB
 
-' 停止混合轨迹；急停/停止由 FSM 继续执行 RAPIDSTOP
+' 停止混合轨迹；普通 STOP 不停止已运行工具，仅清除未执行的挂起请求
 GLOBAL SUB CTRL_MOVE_END()
     LOCAL i
     ctrl_running = 0
@@ -206,6 +231,14 @@ GLOBAL SUB CTRL_MOVE_END()
     force_active = 0
     force_state = FORCE_MODE_IDLE
     force_target_effective = 0
+    force_hold_remain = 0
+    ctrl_tool_req = 0
+    ctrl_tool_ack = 0
+    ctrl_tool_err = ERR_OK
+    ctrl_tool_action = 0
+    ctrl_tool_wait_idle = 0
+    ctrl_tool_elapsed = 0
+    ctrl_tool_rev_settle = 0
     exec_state = EXEC_NORMAL
     cfunc_ctrl_clear()
     FOR i = 0 TO 4
@@ -247,10 +280,12 @@ END SUB
 
 ' 每伺服周期执行一次的非阻塞混合轨迹状态机
 ' BASE(6,7,8,9,10) 由 SERVO_CYCLE 在本任务首个周期统一设置，此处不再重复
+' 性能约定：正常消费态 (EXEC_NORMAL=0 / EXEC_FORCE=2) < 10，全部等待/保持态 >= 10；
+'   热路径入口仅 1 条 IF 分流且 PTABS 置顶，等待/保持态直接跳过读表块以降低语句数。
 GLOBAL SUB CTRL_TRACE_STEP()
     LOCAL cur_group, group_offset, cmd_id, can_read, consume_cmd  ' group_offset当前指令在 100 条组内的偏移
     LOCAL max_step, target_step, new_mode, ctrl_para_result
-
+    LOCAL hold_ticks, wait_state, tool_done
 
     ' 传感器启用时，过力保护覆盖 CTRL 的普通段和力控段
     IF force_sensor_status = FORCE_SENSOR_OVERLIMIT THEN
@@ -258,170 +293,379 @@ GLOBAL SUB CTRL_TRACE_STEP()
         RETURN
     ENDIF
 
-    ' 阶段等待只查询 IDLE，不在周期中断中阻塞
-    IF exec_state = EXEC_WAIT_NORMAL_IDLE THEN
-        IF IDLE(6) AND IDLE(7) AND IDLE(8) AND IDLE(9) AND IDLE(10) THEN
-            ' 普通运动结束后才配置C力控，并读取本次水平标定的g_tool
-            ctrl_para_result = cfunc_ctrl_para(force_target_cmd, force_contact_threshold, force_ramp_step, force_adjust_limit)
-            IF ctrl_para_result <> 0 THEN
-                CTRL_ABORT(ERR_FORCE_PARAM_INVALID)
-                RETURN
-            ENDIF
-
-            nominal_pos(0, DPOS(6), DPOS(7), DPOS(8), DPOS(9), DPOS(10))
-            adj_pos(0, 0, 0, 0, 0, 0)
-            has_target = 0
-            force_state = force_cfg_mode
-            force_active = 1
-            exec_state = EXEC_FORCE
-            ' 进入拍只完成初始化，力控计算与指令消费从下一拍开始，避免单拍尖峰
-            RETURN
-        ELSE
-            RETURN
-        ENDIF
-    ELSEIF exec_state = EXEC_WAIT_FORCE_IDLE THEN
-        IF IDLE(6) AND IDLE(7) AND IDLE(8) AND IDLE(9) AND IDLE(10) THEN
-            adj_pos(0, 0, 0, 0, 0, 0)
-            force_state = FORCE_MODE_IDLE
-            exec_state = EXEC_NORMAL
-        ELSE
-            RETURN
-        ENDIF
-    ELSEIF exec_state = EXEC_WAIT_ALL_IDLE THEN
-        IF IDLE(6) AND IDLE(7) AND IDLE(8) AND IDLE(9) AND IDLE(10) THEN
-            CTRL_MOVE_END()
-            MODBUS_REG(REG_EVENT_L1) = EVENT_CTRL_DONE
-        ENDIF
-        RETURN
-    ENDIF
-
-    ' 缓冲余量检查提前：缓冲满时 MOVE_PTABS 会在中断内阻塞并直接导致 1034 超时
-    ' REMAIN_BUFFER 的括号参数是运动类型而不是轴号；省略类型并显式指定虚拟主轴 6
-    ' 缓冲不足时本周期的力控计算与指令消费一起跳过；缓冲几乎不会满，停一拍无影响
-    IF REMAIN_BUFFER AXIS(6) <= 2 THEN
-        IF force_active = 1 THEN
-            buffer_wait_ticks = buffer_wait_ticks + 1
-            IF buffer_wait_ticks > 100 THEN
-                CTRL_ABORT(ERR_FORCE_BUFFER_TIMEOUT)
-            ENDIF
-        ENDIF
-        RETURN
-    ENDIF
-
-    ' 每周期最多读取一条指令；新组未就绪时，力控段保持上一名义目标
-    can_read = 0
-    group_offset = (ctrl_index - TABLE_TRAJ_BEGIN) MOD SIZE_TRAJ_BLOCK
-    cur_group = (ctrl_index - TABLE_TRAJ_BEGIN) \ SIZE_TRAJ_BLOCK
-    IF group_offset = 0 THEN
-        IF MODBUS_REG(REG_TRACE_CMD_STATE_ST + cur_group) = F_DataUpdate THEN
-            can_read = 1
-        ELSEIF force_active = 1 THEN
-            buffer_wait_ticks = buffer_wait_ticks + 1
-            IF buffer_wait_ticks > 100 THEN
-                CTRL_ABORT(ERR_FORCE_BUFFER_TIMEOUT)
-                RETURN
-            ENDIF
-        ENDIF
-    ELSE
-        can_read = 1
-    ENDIF
-
-    consume_cmd = 0
-    IF can_read = 1 THEN
-        buffer_wait_ticks = 0
-        cmd_id = TABLE(ctrl_index)
-        consume_cmd = 1
-
-        IF exec_state = EXEC_NORMAL THEN
-            IF cmd_id = CMD_FORCE_CFG THEN
-                ' 普通段先缓存参数，等待已有运动结束后再调用CtrlPara
-                new_mode = TABLE(ctrl_index+1)
-                target_step = TABLE(ctrl_index+2)
-                max_step = TABLE(ctrl_index+5)
-                IF (new_mode = FORCE_MODE_SEARCH OR new_mode = FORCE_MODE_HOLD) AND target_step >= 0 AND TABLE(ctrl_index+3) > 0 AND TABLE(ctrl_index+4) > 0 AND max_step > 0 THEN
-                    force_cfg_mode = new_mode
-                    force_target_cmd = target_step
-                    force_contact_threshold = TABLE(ctrl_index+3)
-                    force_ramp_step = TABLE(ctrl_index+4)
-                    force_adjust_limit = max_step
-                    IF force_adjust_limit > TABLE(TABLE_FORCE_CFG_BEGIN + FORCE_CFG_MAX_ADJUST) THEN
-                        force_adjust_limit = TABLE(TABLE_FORCE_CFG_BEGIN + FORCE_CFG_MAX_ADJUST)
-                    ENDIF
-                    exec_state = EXEC_WAIT_NORMAL_IDLE
-                ELSE
-                    CTRL_ABORT(ERR_FORCE_PARAM_INVALID)
+    ' 所有等待/保持态统一归入 >= 10；正常消费热路径只执行这 1 条判断
+    IF exec_state >= 10 THEN
+        IF exec_state = EXEC_FORCE_HOLD THEN
+            ' 原地恒力保持（抛光斑标定/局部驻留）：跳过读表，仅倒计时并落入底部力控发点
+            IF REMAIN_BUFFER AXIS(6) <= 2 THEN
+                buffer_wait_ticks = buffer_wait_ticks + 1
+                IF buffer_wait_ticks > 100 THEN
+                    CTRL_ABORT(ERR_FORCE_BUFFER_TIMEOUT)
                 ENDIF
-            ELSEIF cmd_id = CMD_MOVE_PT THEN
-                MOVE_PT(TABLE(ctrl_index+6), TABLE(ctrl_index+1), TABLE(ctrl_index+2), TABLE(ctrl_index+3), TABLE(ctrl_index+4), TABLE(ctrl_index+5))
-            ELSEIF cmd_id = CMD_MOVE_PTABS THEN
-                MOVE_PTABS(TABLE(ctrl_index+6), TABLE(ctrl_index+1), TABLE(ctrl_index+2), TABLE(ctrl_index+3), TABLE(ctrl_index+4), TABLE(ctrl_index+5))
-            ELSEIF cmd_id = CMD_FORCE_OFF THEN
-                ' 普通段中的 FORCE_OFF 是无操作，便于轨迹模板复用
-            ELSEIF cmd_id = CMD_NONE THEN
-                MODBUS_REG(REG_TRACE_CMD_STATE_ST + cur_group) = F_DataUsed
-                traj_over = 1
-                has_target = 0
-                exec_state = EXEC_WAIT_ALL_IDLE
-                consume_cmd = 0
-            ELSEIF cmd_id = CMD_MOVE THEN
-                MOVE(TABLE(ctrl_index+1), TABLE(ctrl_index+2), TABLE(ctrl_index+3), TABLE(ctrl_index+4), TABLE(ctrl_index+5))
-            ELSEIF cmd_id = CMD_MOVE_ABS THEN
-                MOVEABS(TABLE(ctrl_index+1), TABLE(ctrl_index+2), TABLE(ctrl_index+3), TABLE(ctrl_index+4), TABLE(ctrl_index+5))
-            ELSEIF cmd_id = CMD_MOVE_DELAY THEN
-                MOVE_DELAY(TABLE(ctrl_index+6))
-            ELSE
-                CTRL_ABORT(ERR_UNKNOWN_CMD)
+                RETURN
+            ENDIF
+            buffer_wait_ticks = 0
+            force_hold_remain = force_hold_remain - 1
+            IF force_hold_remain <= 0 THEN
+                exec_state = EXEC_FORCE
             ENDIF
 
-        ' 力控制模式
-        ELSEIF exec_state = EXEC_FORCE THEN
-            IF cmd_id = CMD_FORCE_CFG THEN
-                ' 重新配置当前力控段，C侧会清除接触状态和阻抗历史
-                new_mode = TABLE(ctrl_index+1)
-                target_step = TABLE(ctrl_index+2)
-                max_step = TABLE(ctrl_index+5)
-                IF (new_mode = FORCE_MODE_SEARCH OR new_mode = FORCE_MODE_HOLD) AND target_step >= 0 AND TABLE(ctrl_index+3) > 0 AND TABLE(ctrl_index+4) > 0 AND max_step > 0 THEN
-                    force_cfg_mode = new_mode
-                    force_state = new_mode
-                    force_target_cmd = target_step
-                    force_contact_threshold = TABLE(ctrl_index+3)
-                    force_ramp_step = TABLE(ctrl_index+4)
-                    force_adjust_limit = max_step
-                    ctrl_para_result = cfunc_ctrl_para(force_target_cmd, force_contact_threshold, force_ramp_step, force_adjust_limit)
-                    IF ctrl_para_result <> 0 THEN
-                        CTRL_ABORT(ERR_FORCE_PARAM_INVALID)
+        ELSEIF exec_state = EXEC_FORCE_WAIT_READY THEN
+            ' 静态接触与稳力等待：C 侧 ForceCtrlMgr 实时更新 TABLE(439) (0=等待,1=达标,-1=超时)
+            IF REMAIN_BUFFER AXIS(6) <= 2 THEN
+                buffer_wait_ticks = buffer_wait_ticks + 1
+                IF buffer_wait_ticks > 100 THEN
+                    CTRL_ABORT(ERR_FORCE_BUFFER_TIMEOUT)
+                ENDIF
+                RETURN
+            ENDIF
+            buffer_wait_ticks = 0
+            wait_state = TABLE(TABLE_FORCE_WAIT_STATE)
+            IF wait_state = 1 THEN
+                exec_state = EXEC_FORCE
+            ELSEIF wait_state < 0 THEN
+                CTRL_ABORT(ERR_FORCE_WAIT_TIMEOUT)
+                RETURN
+            ENDIF
+
+        ELSEIF exec_state = EXEC_WAIT_TOOL THEN
+            ' 普通段触发工具前先等前置 MOVE/MOVEABS 完成，保证轨迹顺序严格一致
+            IF ctrl_tool_wait_idle = 1 THEN
+                IF IDLE(6) AND IDLE(7) AND IDLE(8) AND IDLE(9) AND IDLE(10) THEN
+                    ctrl_tool_wait_idle = 0
+                    ctrl_tool_req = ctrl_tool_action
+                ENDIF
+                RETURN
+            ENDIF
+
+            IF force_active = 1 THEN
+                IF REMAIN_BUFFER AXIS(6) <= 2 THEN
+                    buffer_wait_ticks = buffer_wait_ticks + 1
+                    IF buffer_wait_ticks > 100 THEN
+                        CTRL_ABORT(ERR_FORCE_BUFFER_TIMEOUT)
+                    ENDIF
+                    RETURN
+                ENDIF
+                buffer_wait_ticks = 0
+            ENDIF
+
+            ctrl_tool_elapsed = ctrl_tool_elapsed + 1
+            IF ctrl_tool_ack = 1 THEN
+                IF ctrl_tool_err <> ERR_OK THEN
+                    CTRL_ABORT(ctrl_tool_err)
+                    RETURN
+                ENDIF
+                IF ctrl_tool_wait_flag = 0 THEN
+                    exec_state = ctrl_tool_return_state
+                ELSE
+                    tool_done = 1
+                    IF ctrl_tool_action = 1 THEN
+                        IF ctrl_tool_rev_cmd <> 0 THEN
+                            IF revolution_running = 0 OR ABS(TABLE(TABLE_RC_DIAG_RPM) - ABS(ctrl_tool_rev_cmd)) > ctrl_tool_rev_tol THEN
+                                ctrl_tool_rev_settle = 0
+                                tool_done = 0
+                            ELSE
+                                ctrl_tool_rev_settle = ctrl_tool_rev_settle + 1
+                                IF ctrl_tool_rev_settle < 50 THEN
+                                    tool_done = 0
+                                ENDIF
+                            ENDIF
+                        ENDIF
+                        IF ctrl_tool_rot_cmd <> 0 THEN
+                            IF rotation_running = 0 OR rotation_speed_rpm <> rotation_target_rpm THEN
+                                tool_done = 0
+                            ENDIF
+                        ENDIF
+                    ELSE
+                        IF ctrl_tool_stop_mask = 0 OR ctrl_tool_stop_mask = 3 OR ctrl_tool_stop_mask = 1 THEN
+                            IF revolution_running <> 0 OR TABLE(TABLE_RC_DIAG_RPM) > 2.0 THEN
+                                tool_done = 0
+                            ENDIF
+                        ENDIF
+                        IF ctrl_tool_stop_mask = 0 OR ctrl_tool_stop_mask = 3 OR ctrl_tool_stop_mask = 2 THEN
+                            IF rotation_running <> 0 THEN
+                                tool_done = 0
+                            ENDIF
+                        ENDIF
+                    ENDIF
+
+                    IF tool_done = 1 THEN
+                        exec_state = ctrl_tool_return_state
+                    ELSEIF ctrl_tool_elapsed >= ctrl_tool_timeout THEN
+                        CTRL_ABORT(ERR_TOOL_SYNC_TIMEOUT)
                         RETURN
                     ENDIF
-                    adj_pos(0, 0, 0, 0, 0, 0)
-                ELSE
-                    CTRL_ABORT(ERR_FORCE_PARAM_INVALID)
                 ENDIF
-            ELSEIF cmd_id = CMD_MOVE_PTABS THEN
-                nominal_pos(0, TABLE(ctrl_index+1), TABLE(ctrl_index+2), TABLE(ctrl_index+3), TABLE(ctrl_index+4), TABLE(ctrl_index+5))
-                has_target = 1
-            ELSEIF cmd_id = CMD_MOVE_PT THEN
-                nominal_pos(0, nominal_pos(0)+TABLE(ctrl_index+1), nominal_pos(1)+TABLE(ctrl_index+2), nominal_pos(2)+TABLE(ctrl_index+3), nominal_pos(3)+TABLE(ctrl_index+4), nominal_pos(4)+TABLE(ctrl_index+5))
-                has_target = 1
-            ELSEIF cmd_id = CMD_FORCE_OFF THEN
-                cfunc_ctrl_clear()
-                adj_pos(0, 0, 0, 0, 0, 0)
-                force_active = 0
-                has_target = 0
-                exec_state = EXEC_WAIT_FORCE_IDLE
-            ELSEIF cmd_id = CMD_NONE THEN
-                ' 必须先 FORCE_OFF，避免带修正量直接结束
-                CTRL_ABORT(ERR_FORCE_CMD_INVALID)
-            ELSE
-                CTRL_ABORT(ERR_FORCE_CMD_INVALID)
+            ELSEIF ctrl_tool_elapsed >= ctrl_tool_timeout THEN
+                CTRL_ABORT(ERR_TOOL_SYNC_TIMEOUT)
+                RETURN
             ENDIF
+
+            IF force_active = 0 THEN
+                RETURN
+            ENDIF
+
+        ELSEIF exec_state = EXEC_WAIT_NORMAL_IDLE THEN
+            IF IDLE(6) AND IDLE(7) AND IDLE(8) AND IDLE(9) AND IDLE(10) THEN
+                ' 普通运动结束后才配置C力控，并读取本次水平标定的g_tool
+                ctrl_para_result = cfunc_ctrl_para(force_target_cmd, force_contact_threshold, force_ramp_step, force_adjust_limit)
+                IF ctrl_para_result <> 0 THEN
+                    CTRL_ABORT(ERR_FORCE_PARAM_INVALID)
+                    RETURN
+                ENDIF
+
+                nominal_pos(0, DPOS(6), DPOS(7), DPOS(8), DPOS(9), DPOS(10))
+                adj_pos(0, 0, 0, 0, 0, 0)
+                has_target = 0
+                force_hold_remain = 0
+                force_state = force_cfg_mode
+                force_active = 1
+                exec_state = EXEC_FORCE
+                ' 进入拍只完成初始化，力控计算与指令消费从下一拍开始，避免单拍尖峰
+                RETURN
+            ELSE
+                RETURN
+            ENDIF
+
+        ELSEIF exec_state = EXEC_WAIT_FORCE_IDLE THEN
+            IF IDLE(6) AND IDLE(7) AND IDLE(8) AND IDLE(9) AND IDLE(10) THEN
+                adj_pos(0, 0, 0, 0, 0, 0)
+                force_state = FORCE_MODE_IDLE
+                exec_state = EXEC_NORMAL
+            ELSE
+                RETURN
+            ENDIF
+
+        ELSEIF exec_state = EXEC_WAIT_ALL_IDLE THEN
+            IF IDLE(6) AND IDLE(7) AND IDLE(8) AND IDLE(9) AND IDLE(10) THEN
+                CTRL_MOVE_END()
+                MODBUS_REG(REG_EVENT_L1) = EVENT_CTRL_DONE
+            ENDIF
+            RETURN
+        ENDIF
+    ELSE
+        ' 缓冲余量检查提前：缓冲满时 MOVE_PTABS 会在中断内阻塞并直接导致 1034 超时
+        ' REMAIN_BUFFER 的括号参数是运动类型而不是轴号；省略类型并显式指定虚拟主轴 6
+        ' 缓冲不足时本周期的力控计算与指令消费一起跳过；缓冲几乎不会满，停一拍无影响
+        IF REMAIN_BUFFER AXIS(6) <= 2 THEN
+            IF force_active = 1 THEN
+                buffer_wait_ticks = buffer_wait_ticks + 1
+                IF buffer_wait_ticks > 100 THEN
+                    CTRL_ABORT(ERR_FORCE_BUFFER_TIMEOUT)
+                ENDIF
+            ENDIF
+            RETURN
         ENDIF
 
-        ' 跨组时释放当前组；CMD_NONE 已在上方单独释放且不推进索引
-        IF consume_cmd = 1 AND ctrl_running = 1 THEN
-            ctrl_index = ctrl_index + SIZE_TRAJ_CMD
-            IF group_offset + SIZE_TRAJ_CMD >= SIZE_TRAJ_BLOCK THEN
-                MODBUS_REG(REG_TRACE_CMD_STATE_ST + cur_group) = F_DataUsed
-                ctrl_index = TABLE_TRAJ_BEGIN + ((cur_group + 1) MOD NUM_TRACE_DATA_GROUP) * SIZE_TRAJ_BLOCK
+        ' 每周期最多读取一条指令；新组未就绪时，力控段保持上一名义目标
+        can_read = 0
+        group_offset = (ctrl_index - TABLE_TRAJ_BEGIN) MOD SIZE_TRAJ_BLOCK
+        cur_group = (ctrl_index - TABLE_TRAJ_BEGIN) \ SIZE_TRAJ_BLOCK
+        IF group_offset = 0 THEN
+            IF MODBUS_REG(REG_TRACE_CMD_STATE_ST + cur_group) = F_DataUpdate THEN
+                can_read = 1
+            ELSEIF force_active = 1 THEN
+                buffer_wait_ticks = buffer_wait_ticks + 1
+                IF buffer_wait_ticks > 100 THEN
+                    CTRL_ABORT(ERR_FORCE_BUFFER_TIMEOUT)
+                    RETURN
+                ENDIF
+            ENDIF
+        ELSE
+            can_read = 1
+        ENDIF
+
+        consume_cmd = 0
+        IF can_read = 1 THEN
+            buffer_wait_ticks = 0
+            cmd_id = TABLE(ctrl_index)
+            consume_cmd = 1
+
+            IF exec_state = EXEC_FORCE THEN
+                ' 力控段热路径：PTABS / PT 置顶，修形抛光 1kHz 连续移动首分支即命中
+                IF cmd_id = CMD_MOVE_PTABS THEN
+                    nominal_pos(0, TABLE(ctrl_index+1), TABLE(ctrl_index+2), TABLE(ctrl_index+3), TABLE(ctrl_index+4), TABLE(ctrl_index+5))
+                    has_target = 1
+                ELSEIF cmd_id = CMD_MOVE_PT THEN
+                    nominal_pos(0, nominal_pos(0)+TABLE(ctrl_index+1), nominal_pos(1)+TABLE(ctrl_index+2), nominal_pos(2)+TABLE(ctrl_index+3), nominal_pos(3)+TABLE(ctrl_index+4), nominal_pos(4)+TABLE(ctrl_index+5))
+                    has_target = 1
+                ELSEIF cmd_id = CMD_FORCE_HOLD THEN
+                    hold_ticks = TABLE(ctrl_index+6)
+                    IF hold_ticks >= 1 THEN
+                        has_target = 1
+                        force_hold_remain = hold_ticks - 1
+                        IF force_hold_remain > 0 THEN
+                            exec_state = EXEC_FORCE_HOLD
+                        ENDIF
+                    ELSE
+                        CTRL_ABORT(ERR_FORCE_PARAM_INVALID)
+                    ENDIF
+                ELSEIF cmd_id = CMD_FORCE_WAIT_READY THEN
+                    ctrl_para_result = cfunc_force_wait_cfg(TABLE(ctrl_index+1), TABLE(ctrl_index+2), TABLE(ctrl_index+3))
+                    IF ctrl_para_result = 0 THEN
+                        has_target = 1
+                        exec_state = EXEC_FORCE_WAIT_READY
+                    ELSE
+                        CTRL_ABORT(ERR_FORCE_PARAM_INVALID)
+                    ENDIF
+                ELSEIF cmd_id = CMD_TOOL_START THEN
+                    ctrl_tool_rev_cmd = TABLE(ctrl_index+1)
+                    ctrl_tool_rot_cmd = TABLE(ctrl_index+2)
+                    ctrl_tool_wait_flag = TABLE(ctrl_index+3)
+                    ctrl_tool_timeout = TABLE(ctrl_index+4)
+                    IF ctrl_tool_timeout <= 0 THEN
+                        ctrl_tool_timeout = 10000
+                    ENDIF
+                    ctrl_tool_rev_tol = ABS(ctrl_tool_rev_cmd) * 0.1
+                    IF ctrl_tool_rev_tol < 5.0 THEN
+                        ctrl_tool_rev_tol = 5.0
+                    ENDIF
+                    ctrl_tool_action = 1
+                    ctrl_tool_elapsed = 0
+                    ctrl_tool_rev_settle = 0
+                    ctrl_tool_ack = 0
+                    ctrl_tool_err = ERR_OK
+                    ctrl_tool_return_state = EXEC_FORCE
+                    ctrl_tool_wait_idle = 0
+                    ctrl_tool_req = 1
+                    exec_state = EXEC_WAIT_TOOL
+                ELSEIF cmd_id = CMD_TOOL_STOP THEN
+                    ctrl_tool_stop_mask = TABLE(ctrl_index+1)
+                    ctrl_tool_wait_flag = TABLE(ctrl_index+2)
+                    ctrl_tool_timeout = TABLE(ctrl_index+3)
+                    IF ctrl_tool_timeout <= 0 THEN
+                        ctrl_tool_timeout = 5000
+                    ENDIF
+                    ctrl_tool_action = 2
+                    ctrl_tool_elapsed = 0
+                    ctrl_tool_rev_settle = 0
+                    ctrl_tool_ack = 0
+                    ctrl_tool_err = ERR_OK
+                    ctrl_tool_return_state = EXEC_FORCE
+                    ctrl_tool_wait_idle = 0
+                    ctrl_tool_req = 2
+                    exec_state = EXEC_WAIT_TOOL
+                ELSEIF cmd_id = CMD_FORCE_OFF THEN
+                    cfunc_ctrl_clear()
+                    adj_pos(0, 0, 0, 0, 0, 0)
+                    force_active = 0
+                    has_target = 0
+                    force_hold_remain = 0
+                    exec_state = EXEC_WAIT_FORCE_IDLE
+                ELSEIF cmd_id = CMD_FORCE_CFG THEN
+                    ' 重新配置当前力控段，C侧会清除接触状态和阻抗历史
+                    new_mode = TABLE(ctrl_index+1)
+                    target_step = TABLE(ctrl_index+2)
+                    max_step = TABLE(ctrl_index+5)
+                    IF (new_mode = FORCE_MODE_SEARCH OR new_mode = FORCE_MODE_HOLD) AND target_step >= 0 AND TABLE(ctrl_index+3) > 0 AND TABLE(ctrl_index+4) > 0 AND max_step > 0 THEN
+                        force_cfg_mode = new_mode
+                        force_state = new_mode
+                        force_target_cmd = target_step
+                        force_contact_threshold = TABLE(ctrl_index+3)
+                        force_ramp_step = TABLE(ctrl_index+4)
+                        force_adjust_limit = max_step
+                        ctrl_para_result = cfunc_ctrl_para(force_target_cmd, force_contact_threshold, force_ramp_step, force_adjust_limit)
+                        IF ctrl_para_result <> 0 THEN
+                            CTRL_ABORT(ERR_FORCE_PARAM_INVALID)
+                            RETURN
+                        ENDIF
+                        adj_pos(0, 0, 0, 0, 0, 0)
+                        force_hold_remain = 0
+                    ELSE
+                        CTRL_ABORT(ERR_FORCE_PARAM_INVALID)
+                    ENDIF
+                ELSEIF cmd_id = CMD_NONE THEN
+                    ' 必须先 FORCE_OFF，避免带修正量直接结束
+                    CTRL_ABORT(ERR_FORCE_CMD_INVALID)
+                ELSE
+                    CTRL_ABORT(ERR_FORCE_CMD_INVALID)
+                ENDIF
+
+            ' 普通段（EXEC_NORMAL）
+            ELSE
+                IF cmd_id = CMD_FORCE_CFG THEN
+                    ' 普通段先缓存参数，等待已有运动结束后再调用CtrlPara
+                    new_mode = TABLE(ctrl_index+1)
+                    target_step = TABLE(ctrl_index+2)
+                    max_step = TABLE(ctrl_index+5)
+                    IF (new_mode = FORCE_MODE_SEARCH OR new_mode = FORCE_MODE_HOLD) AND target_step >= 0 AND TABLE(ctrl_index+3) > 0 AND TABLE(ctrl_index+4) > 0 AND max_step > 0 THEN
+                        force_cfg_mode = new_mode
+                        force_target_cmd = target_step
+                        force_contact_threshold = TABLE(ctrl_index+3)
+                        force_ramp_step = TABLE(ctrl_index+4)
+                        force_adjust_limit = max_step
+                        IF force_adjust_limit > TABLE(TABLE_FORCE_CFG_BEGIN + FORCE_CFG_MAX_ADJUST) THEN
+                            force_adjust_limit = TABLE(TABLE_FORCE_CFG_BEGIN + FORCE_CFG_MAX_ADJUST)
+                        ENDIF
+                        exec_state = EXEC_WAIT_NORMAL_IDLE
+                    ELSE
+                        CTRL_ABORT(ERR_FORCE_PARAM_INVALID)
+                    ENDIF
+                ELSEIF cmd_id = CMD_TOOL_START THEN
+                    ctrl_tool_rev_cmd = TABLE(ctrl_index+1)
+                    ctrl_tool_rot_cmd = TABLE(ctrl_index+2)
+                    ctrl_tool_wait_flag = TABLE(ctrl_index+3)
+                    ctrl_tool_timeout = TABLE(ctrl_index+4)
+                    IF ctrl_tool_timeout <= 0 THEN
+                        ctrl_tool_timeout = 10000
+                    ENDIF
+                    ctrl_tool_rev_tol = ABS(ctrl_tool_rev_cmd) * 0.1
+                    IF ctrl_tool_rev_tol < 5.0 THEN
+                        ctrl_tool_rev_tol = 5.0
+                    ENDIF
+                    ctrl_tool_action = 1
+                    ctrl_tool_elapsed = 0
+                    ctrl_tool_rev_settle = 0
+                    ctrl_tool_ack = 0
+                    ctrl_tool_err = ERR_OK
+                    ctrl_tool_return_state = EXEC_NORMAL
+                    ctrl_tool_wait_idle = 1
+                    exec_state = EXEC_WAIT_TOOL
+                ELSEIF cmd_id = CMD_TOOL_STOP THEN
+                    ctrl_tool_stop_mask = TABLE(ctrl_index+1)
+                    ctrl_tool_wait_flag = TABLE(ctrl_index+2)
+                    ctrl_tool_timeout = TABLE(ctrl_index+3)
+                    IF ctrl_tool_timeout <= 0 THEN
+                        ctrl_tool_timeout = 5000
+                    ENDIF
+                    ctrl_tool_action = 2
+                    ctrl_tool_elapsed = 0
+                    ctrl_tool_rev_settle = 0
+                    ctrl_tool_ack = 0
+                    ctrl_tool_err = ERR_OK
+                    ctrl_tool_return_state = EXEC_NORMAL
+                    ctrl_tool_wait_idle = 1
+                    exec_state = EXEC_WAIT_TOOL
+                ELSEIF cmd_id = CMD_MOVE_PT THEN
+                    MOVE_PT(TABLE(ctrl_index+6), TABLE(ctrl_index+1), TABLE(ctrl_index+2), TABLE(ctrl_index+3), TABLE(ctrl_index+4), TABLE(ctrl_index+5))
+                ELSEIF cmd_id = CMD_MOVE_PTABS THEN
+                    MOVE_PTABS(TABLE(ctrl_index+6), TABLE(ctrl_index+1), TABLE(ctrl_index+2), TABLE(ctrl_index+3), TABLE(ctrl_index+4), TABLE(ctrl_index+5))
+                ELSEIF cmd_id = CMD_FORCE_OFF THEN
+                    ' 普通段中的 FORCE_OFF 是无操作，便于轨迹模板复用
+                ELSEIF cmd_id = CMD_NONE THEN
+                    MODBUS_REG(REG_TRACE_CMD_STATE_ST + cur_group) = F_DataUsed
+                    traj_over = 1
+                    has_target = 0
+                    exec_state = EXEC_WAIT_ALL_IDLE
+                    consume_cmd = 0
+                ELSEIF cmd_id = CMD_MOVE THEN
+                    MOVE(TABLE(ctrl_index+1), TABLE(ctrl_index+2), TABLE(ctrl_index+3), TABLE(ctrl_index+4), TABLE(ctrl_index+5))
+                ELSEIF cmd_id = CMD_MOVE_ABS THEN
+                    MOVEABS(TABLE(ctrl_index+1), TABLE(ctrl_index+2), TABLE(ctrl_index+3), TABLE(ctrl_index+4), TABLE(ctrl_index+5))
+                ELSEIF cmd_id = CMD_MOVE_DELAY THEN
+                    MOVE_DELAY(TABLE(ctrl_index+6))
+                ELSE
+                    CTRL_ABORT(ERR_UNKNOWN_CMD)
+                ENDIF
+            ENDIF
+
+            ' 跨组时释放当前组；CMD_NONE 已在上方单独释放且不推进索引
+            IF consume_cmd = 1 AND ctrl_running = 1 THEN
+                ctrl_index = ctrl_index + SIZE_TRAJ_CMD
+                IF group_offset + SIZE_TRAJ_CMD >= SIZE_TRAJ_BLOCK THEN
+                    MODBUS_REG(REG_TRACE_CMD_STATE_ST + cur_group) = F_DataUsed
+                    ctrl_index = TABLE_TRAJ_BEGIN + ((cur_group + 1) MOD NUM_TRACE_DATA_GROUP) * SIZE_TRAJ_BLOCK
+                ENDIF
             ENDIF
         ENDIF
     ENDIF

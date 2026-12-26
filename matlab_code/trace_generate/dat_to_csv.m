@@ -5,9 +5,13 @@
 %   - 无文件头，小端序单精度浮点 (float32 / single)
 %   - 每条记录固定 7 个 float (28 bytes)：
 %       普通运动指令: [cmd, x_um, y_um, z_um, phi_arcsec, theta_arcsec, ticks]
-%       FORCE_CFG(30): [30, mode, target_N, contact_N, ramp_step_N, max_adjust_um, reserved]
-%       FORCE_OFF(31): [31, 0, 0, 0, 0, 0, 0]
-%       CMD_NONE(0):   [0,  0, 0, 0, 0, 0, 0]
+%       FORCE_CFG(30):        [30, mode, target_N, contact_N, ramp_step_N, max_adjust_um, reserved]
+%       FORCE_OFF(31):        [31, 0, 0, 0, 0, 0, 0]
+%       FORCE_WAIT_READY(32): [32, force_tol_N, settle_ms, timeout_ms, 0, 0, 0]
+%       FORCE_HOLD(33):       [33, 0, 0, 0, 0, 0, duration_ms]
+%       TOOL_START(40):       [40, rev_rpm, rot_rpm, wait_ready, timeout_ms, 0, 0]
+%       TOOL_STOP(41):        [41, stop_mask, wait_stop, timeout_ms, 0, 0, 0]
+%       CMD_NONE(0):          [0,  0, 0, 0, 0, 0, 0]
 %   - 单位：x,y,z 为微米(μm)；phi,theta 为角秒(")，1°=3600"
 %
 % 使用方法：
@@ -123,6 +127,10 @@ function name = CmdName(cmd_id)
         case 20, name = 'MOVE_DELAY';
         case 30, name = 'FORCE_CFG';
         case 31, name = 'FORCE_OFF';
+        case 32, name = 'FORCE_WAIT_READY';
+        case 33, name = 'FORCE_HOLD';
+        case 40, name = 'TOOL_START';
+        case 41, name = 'TOOL_STOP';
         otherwise, name = 'UNKNOWN';
     end
 end

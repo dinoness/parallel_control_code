@@ -123,10 +123,12 @@ MODBUS_REG（位寄存器）0~7999
 427，水平放置时采集的 Fz 原始码 `g_tool`；`CtrlPara` 在每段力控开始前读取并换算为 N；掉电持久化备份在 VR(0)（原 FLASH 块 1 已废弃）
 428-432，C 写入 BASIC 的五维调整量 `p_adj[0..4]`：dx、dy、dz、dphi、dtheta
 433-437，保留（原为 BASIC→C 位姿中转，已改为 C 侧 `motionrt_getpuldpos` 直接读取轴 9/10 的 DPOS，不再经 TABLE）
-438-439，预留
+438-439，力控实时诊断/等待状态只读槽（C 侧 `ForceCtrlMgr` 写入，`CtrlClear` 清零）：
+  - 438=`f_remove_tool`（重力补偿后的当前实际接触力，单位 N）
+  - 439=接触力达标等待状态（`0=未就绪/未启用`，`1=斜坡完成且连续稳态达标`，`-1=等待超时`；供 `CMD_FORCE_WAIT_READY` 单次读取）
 440-449，力控在线调参区（预留 10 个槽位，当前 C 侧启用 440-443 对应 Qt 的 Para1..Para4；开机 `CtrlInit()` 写入 C 默认值，每次力控段初始化 `CtrlPara()` 读取生效，热路径不读本区）
   - 440 (Para1)=`_rc_para.enable`（0=关，非0=开）、441 (Para2)=`_rc_para.lead_m` (ms)、442 (Para3)=`_rc_para.kr * 1e6` (um/N，规避 ZAux TABLE 4 位小数截断，默认 10 对应 1e-5 m/N)、443 (Para4)=`_rc_para.gamma`、444-446=预留
-  - 447-449=RC 实时诊断只读槽（C 侧每周期写入，Qt 仅读写 440-446 无冲突）：447=RC 状态码（0=关/搜索，1=门控1拦截，2=门控3测速拦截，3=攒周期/稳态等待，4=已激活）、448=轴5实测滤波转速 `rpm_actual_filt` (rpm)、449=RC 当前输出 `u_rc` (um)
+  - 447-449=RC 实时诊断只读槽（C 侧每周期写入，Qt 仅读写 440-446 无冲突）：447=RC 状态码（0=关/搜索，1=门控1拦截，2=门控3测速拦截，3=攒周期/稳态等待，4=已激活）、448=轴5实测滤波转速 `rpm_actual_filt` (rpm，由 `ForceSample` 1kHz 常驻更新，普通段与力控段均有效)、449=RC 当前输出 `u_rc` (um)
   - 更换槽位绑定时只需同步修改 `force_control.h` 的 `FORCE_TUNE_PARAM_ACTIVE` 与 `force_control.c` 中的 `ForceTuneWriteDefaultsToTable()` / `ForceTuneLoadFromTable()`
 450-999，预留（原自转运行电流参数已废弃）
   - 公转为 EtherCAT 第 6 个从站、轴号 5，ATYPE=66、DRIVE_PROFILE=20，通过 DAC 调速，DAC=0 停止
@@ -136,8 +138,8 @@ MODBUS_REG（位寄存器）0~7999
   - 自转使用 ZMC406-V2 高速 OUT0 硬件 PWM 输出脉冲，OUT4 为方向，OUT5 为高有效使能；OUT0 与 AXIS6 复用，初始化必须设置 ATYPE(6)=0 释放普通输出，ATYPE=3 为编码器轴而非虚拟轴
   - 每转 3200 脉冲，PWM 频率(Hz)=|rpm|×3200/60；10rpm 对应 266.67Hz，500rpm 对应 13333.33Hz，2000rpm 对应 53333.33Hz，低于 OUT0 的 400kHz 上限
   - 正转速 OUT4=ON，负转速 OUT4=OFF，PWM 占空比为 0.5；启动时先使能并设置方向，再输出 PWM
-  - 停止时先设 PWM_DUTY(0)=0，再关闭 OUT0、OUT4 和 OUT5；不使用 VMOVE
-  - 梯度加速由主循环非阻塞执行：从 100rpm 起步，每约 100ms 变化 20rpm，直至目标转速；同向调速也按此梯度逼近，反转先回到带目标符号的 100rpm 再加速
+  - 停止时先 `STOPTASK TASK_TOOL_ROT` 终止加速任务，再设 PWM_DUTY(0)=0，关闭 OUT0、OUT4 和 OUT5；不使用 VMOVE
+  - 梯度加速由独立按需任务 `TASK_TOOL_ROT(6)`（`TOOL_ROTATION_RAMP_TASK`）执行：从 100rpm 起步，每 100ms 变化 20rpm，达到目标转速后自动退出释放任务槽；同向调速直接续接梯度，反转先停 PWM 再重新起步
 1000-9999，轨迹数据
 21000-29449，状态监控环形区（header 2 + 384 帧 × 16 通道，实际占用 21000-27145；ctrl_mgr.bas 每 10 个伺服周期在一个周期内用一条 TABLE 指令采集完整帧，1kHz 总线 → 100Hz，上位机 0.1s 批量读取约 10 帧）
   - 384 帧在 100Hz 下覆盖 3.84s；力信号不进入本区，只走 29450+ 的 1kHz 环形区（C 侧 ForceSample 写入）
@@ -157,9 +159,14 @@ MODBUS_REG（位寄存器）0~7999
 - 普通运动：1=MOVE、2=MOVEABS、9=MOVE_PT、10=MOVE_PTABS、20=MOVE_DELAY；PT 第 7 字段为 ticks，DELAY 第 7 字段为毫秒
 - 30=FORCE_CFG：`[30, mode, target_N, contact_N, ramp_step_N, max_adjust_um, reserved]`；`ramp_step_N` 单位为 N/控制周期，mode=1 接触搜索，mode=2 恒力保持
 - 31=FORCE_OFF：结束当前力控段；0=CMD_NONE：结束整条轨迹
+- 32=FORCE_WAIT_READY：`[32, force_tol_N, settle_ms, timeout_ms, 0, 0, 0]`；仅力控段合法，原地 1kHz 力控闭环等待斜坡完成且 `|Fz - target_N| <= force_tol_N` 连续 `settle_ms` 毫秒（超时报 1015）
+- 33=FORCE_HOLD：`[33, 0, 0, 0, 0, 0, duration_ms]`；仅力控段合法，在当前 `nominal_pos` 以 1kHz 恒力闭环维持 `duration_ms` 毫秒
+- 40=TOOL_START：`[40, rev_rpm, rot_rpm, wait_ready, timeout_ms, 0, 0]`；普通段/力控段均合法，非零转速才启动对应电机；`wait_ready=0` 握手完成即推进，`wait_ready=1` 等待公转实测转速与自转梯度双到位（超时报 1016）
+- 41=TOOL_STOP：`[41, stop_mask, wait_stop, timeout_ms, 0, 0, 0]`；普通段/力控段均合法，`stop_mask` 0/3=全停、1=仅公转、2=仅自转；`wait_stop=1` 等待停转确认
 - 第 g 组起始地址 = 1000 + g × 700；组状态寄存器为 MODBUS_REG(50 + g)
-- 普通 TRAJ 不接受 FORCE_CFG/FORCE_OFF；完整混合加工文件使用 EVENT_CTRL，由 `CTRL_TRACE_STEP()` 作为唯一 TABLE 消费者
-- CTRL 普通段支持全部普通运动指令；FORCE_CFG 后等待普通运动完成，力控段只接受 PT/PTABS、FORCE_CFG、FORCE_OFF
+- 普通 TRAJ 不接受 FORCE_CFG/FORCE_OFF/FORCE_WAIT_READY/FORCE_HOLD/TOOL_START/TOOL_STOP；完整混合加工文件使用 EVENT_CTRL，由 `CTRL_TRACE_STEP()` 作为唯一 TABLE 消费者
+- CTRL 普通段支持普通运动指令及 TOOL_START/TOOL_STOP（普通段触发工具前先等待前置运动 IDLE）；FORCE_CFG 后等待普通运动完成，力控段支持 PT/PTABS、FORCE_WAIT_READY、FORCE_HOLD、TOOL_START/TOOL_STOP、FORCE_CFG、FORCE_OFF
+- 轨迹工具启停通过全局请求标志与主循环异步握手执行（主循环周期 10ms），不阻塞 1kHz 中断且不破坏中断轴组 BASE；力控段工具等待期间 1kHz 恒力闭环持续运行
 - 力控段内部统一转换为 ticks=1 的绝对 PT 目标 `nominal_pos + adj_pos`；CMD_NONE 前必须 FORCE_OFF，最后等待所有轴 IDLE 才上报完成
 - 上位机发送器自动附加 CMD_NONE，.dat 文件不需要手工填写结束记录
 
@@ -174,4 +181,4 @@ MODBUS_REG（位寄存器）0~7999
   - 工具事件独立于机器人 FSM，不改变 system_state、motion_mode、active_task
   - 任一工具处于命令 ON 时拒绝 HOME；Homing/Error/Estop 状态禁止启动工具
   - 普通 STOP 仅停止机器人轴 0-4，不停止工具；ESTOP 停止全部工具并清除工具命令状态
-  - 工具相关错误码：1013=工具运行中禁止回零，1014=工具转速非法
+  - 工具相关错误码：1013=工具运行中禁止回零，1014=工具转速非法，1015=等待接触力达标超时，1016=轨迹工具同步/稳速等待超时

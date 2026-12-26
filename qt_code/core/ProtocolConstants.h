@@ -69,7 +69,9 @@ constexpr int kForceGToolTable      = 427;  // TABLE(427)：水平放置时的 F
 constexpr int kForceGToolVrIndex    = 0;    // VR(0)：持久保存 g_tool（掉电保存，可无限次读写）
 constexpr int kForceGToolSampleCount = 500; // 工具重力标定连续采样数
 constexpr int kForceAdjTableBase    = 428;  // TABLE(428..432)：dx,dy,dz,dphi,dtheta
-constexpr int kForcePoseTableBase   = 433;  // TABLE(433..437)：x,y,z,phi,theta
+constexpr int kForcePoseTableBase   = 433;  // TABLE(433..437)：保留（位姿由C侧直接读DPOS）
+constexpr int kForceDiagForceTable  = 438;  // TABLE(438)：C写，重力补偿后实际接触力 f_remove_tool (N)
+constexpr int kForceWaitStateTable  = 439;  // TABLE(439)：C写，接触力达标等待状态(0=等待,1=达标,-1=超时)
 
 // ===================================================================
 // 力控在线调参（与 controller_code/force_control.h & global_config.bas 同步）
@@ -144,12 +146,21 @@ constexpr int kCmdMovePt    = 9;
 constexpr int kCmdMovePtabs = 10;
 constexpr int kCmdMoveDelay = 20;
 
-// CTRL 混合轨迹的段控制指令，记录仍为 7 个 float：
-// FORCE_CFG = [30, mode, target_N, contact_N, ramp_step_N, max_adjust_um, reserved]
-constexpr int kCmdForceCfg  = 30;
-constexpr int kCmdForceOff  = 31;
-constexpr int kForceModeSearch = 1;
-constexpr int kForceModeHold   = 2;
+// CTRL 混合轨迹的段控制与工具同步指令，记录仍为 7 个 float：
+// FORCE_CFG        = [30, mode, target_N, contact_N, ramp_step_N, max_adjust_um, reserved]
+// FORCE_OFF        = [31, 0, 0, 0, 0, 0, 0]
+// FORCE_WAIT_READY = [32, force_tol_N, settle_ms, timeout_ms, 0, 0, 0]
+// FORCE_HOLD       = [33, 0, 0, 0, 0, 0, duration_ms]
+// TOOL_START       = [40, rev_rpm, rot_rpm, wait_ready, timeout_ms, 0, 0]
+// TOOL_STOP        = [41, stop_mask, wait_stop, timeout_ms, 0, 0, 0]
+constexpr int kCmdForceCfg       = 30;
+constexpr int kCmdForceOff       = 31;
+constexpr int kCmdForceWaitReady = 32;
+constexpr int kCmdForceHold      = 33;
+constexpr int kCmdToolStart      = 40;
+constexpr int kCmdToolStop       = 41;
+constexpr int kForceModeSearch   = 1;
+constexpr int kForceModeHold     = 2;
 
 // ===================================================================
 // 手动运动速度（mm/s）

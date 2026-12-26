@@ -14,6 +14,11 @@
 #define FORCE_SENSOR_VALID            1
 #define FORCE_SENSOR_OVERLIMIT        4
 
+// 等待接触力达标状态（写入 TABLE[439]，供 BASIC 热路径单次读取）
+#define FORCE_WAIT_IDLE               0
+#define FORCE_WAIT_READY              1
+#define FORCE_WAIT_TIMEOUT           -1
+
 // 固定传感器与接触判定参数
 #define FORCE_SENSOR_SCALE            (49.03325f / 32768.0f)
 #define FORCE_MAX_FORCE               45.0f
@@ -29,6 +34,9 @@
 #define FORCE_TABLE_G_TOOL            427
 #define FORCE_TABLE_ADJ_BEGIN         428
 // 433-437 保留：位姿改由 C 侧 motionrt_getpuldpos 直接读取，不再经 TABLE 中转
+// 438-439 力控实时诊断/等待状态只读槽（C 侧写入，供 BASIC CMD_FORCE_WAIT_READY 使用）
+#define FORCE_TABLE_DIAG_FORCE        438   // 重力补偿后的当前实际接触力 f_remove_tool (N)
+#define FORCE_TABLE_WAIT_STATE        439   // 等待接触力达标状态：0=未就绪, 1=已达标, -1=超时
 // 在线调参区（TABLE[440..449]，预留 10 槽，当前 C 侧启用前 4 槽，与 global_config.bas 同步）
 #define FORCE_TABLE_TUNE_BEGIN        440
 #define FORCE_TUNE_PARAM_CAPACITY     10
@@ -119,10 +127,7 @@ typedef struct
 
 typedef struct
 {
-    // 公转轴5编码器测速状态
-    int64  rev_mpos_last;
-    uint8  rev_mpos_valid;
-    fp32   rpm_actual_filt;   // 轴5实测转速一阶滤波值 (rpm)
+    // 公转目标转速锁定与精确周期（轴5编码器实测转速独立常驻更新，跨段不复位）
     fp32   rpm_locked;        // 当前锁定的公转目标转速 (rpm)
     fp32   period_f;          // 精确小数周期 N = 60000 / rpm_locked (ms)
     uint16 period_int;        // 整周期取整窗长，用于整周期滑动平均去直流与门控
@@ -153,10 +158,19 @@ typedef struct
     fp32 u_out_last;      // 保持阶段合流总输出上一拍历史（PID + RC），单位m，用于统一速度限幅
     uint16 contact_count;
     uint8 flag_contacted;
+
+    // 接触力达标等待状态（CMD_FORCE_WAIT_READY 使用，全部在 C 热路径内判定）
+    fp32   wait_tol;          // 期望力允许误差 (N)
+    uint32 wait_settle_req;   // 连续满足容差所需拍数 (ms)
+    uint32 wait_timeout_req;  // 总等待超时拍数 (ms)
+    uint32 wait_settle_cnt;   // 当前已连续达标拍数
+    uint32 wait_elapsed;      // 当前已等待总拍数
+    uint8  wait_active;       // 1=正在等待接触力稳定达标
 } ForceCtrlState;
 
 int CtrlInit(void);
 int CtrlPara(fp32 f_target, fp32 contact_threshold, fp32 ramp_step, fp32 max_adjust);
+int ForceWaitCfg(fp32 force_tol, fp32 settle_ms, fp32 timeout_ms);
 int CtrlClear(void);
 int ForceSample(void);
 int ForceCtrlMgr(void);

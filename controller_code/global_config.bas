@@ -46,9 +46,10 @@ GLOBAL SUB GLOBAL_DEF()
     GLOBAL CONST TOOL_ROT_PWM_DUTY       = 0.5
     GLOBAL CONST TOOL_ROT_ENABLE_MS      = 10
     GLOBAL CONST TOOL_ROT_DIR_MS         = 1
-    ' 梯度验证参数：100rpm起步，每个主循环(约100ms)变化20rpm。
+    ' 梯度参数：100rpm起步，独立自转任务每100ms变化20rpm，到达目标后自动退出释放。
     GLOBAL CONST TOOL_ROT_START_RPM      = 100.0
     GLOBAL CONST TOOL_ROT_RAMP_STEP      = 20.0
+    GLOBAL CONST TOOL_ROT_RAMP_MS        = 100
 
     ' 力传感器适配与控制参数，TABLE 410-426；已删除滤波系数和PI增益。
     ' valid/sample_count/原始值仅为10ms低频调试镜像，控制与断流检测走全局变量。
@@ -71,7 +72,10 @@ GLOBAL SUB GLOBAL_DEF()
     GLOBAL CONST VR_FORCE_G_TOOL         = 0    ' VR(0)：持久保存g_tool原始码（VR掉电保存、可无限次读写）
     GLOBAL CONST TABLE_FORCE_ADJ_BEGIN   = 428  ' 428-432: C写dx,dy,dz,dphi,dtheta
     GLOBAL CONST TABLE_FORCE_POSE_BEGIN  = 433  ' 433-437 保留：位姿改由 C 侧直接读 DPOS，不再经 TABLE 中转
+    GLOBAL CONST TABLE_FORCE_DIAG_FORCE  = 438  ' C写：重力补偿后实际接触力 f_remove_tool (N)
+    GLOBAL CONST TABLE_FORCE_WAIT_STATE  = 439  ' C写：接触力达标等待状态(0=等待,1=达标,-1=超时)
     GLOBAL CONST TABLE_FORCE_TUNE_BEGIN  = 440  ' 440-449: 力控在线调参区（预留10槽，当前C侧启用440-443）
+    GLOBAL CONST TABLE_RC_DIAG_RPM       = 448  ' C写：轴5实测滤波转速 rpm_actual_filt (rpm)，1kHz常驻更新
     GLOBAL CONST FORCE_TUNE_PARAM_CAPACITY = 10
     GLOBAL CONST FORCE_TUNE_PARAM_ACTIVE   = 4
     GLOBAL CONST FORCE_ANGLE_TO_RAD      = 3.141592653589793 / 3600000.0  ' 角秒转rad
@@ -158,15 +162,22 @@ GLOBAL SUB GLOBAL_DEF()
     GLOBAL CONST CMD_MOVE_PT     = 9
     GLOBAL CONST CMD_MOVE_PTABS  = 10
     GLOBAL CONST CMD_MOVE_DELAY  = 20
-    GLOBAL CONST CMD_FORCE_CFG   = 30  ' mode,target_N,contact_N,ramp_step_N,max_adjust_um,reserved
-    GLOBAL CONST CMD_FORCE_OFF   = 31
+    GLOBAL CONST CMD_FORCE_CFG        = 30  ' mode,target_N,contact_N,ramp_step_N,max_adjust_um,reserved
+    GLOBAL CONST CMD_FORCE_OFF        = 31
+    GLOBAL CONST CMD_FORCE_WAIT_READY = 32  ' force_tol_N,settle_ms,timeout_ms,0,0,0
+    GLOBAL CONST CMD_FORCE_HOLD       = 33  ' 0,0,0,0,0,duration_ms
+    GLOBAL CONST CMD_TOOL_START       = 40  ' rev_rpm,rot_rpm,wait_ready,timeout_ms,0,0
+    GLOBAL CONST CMD_TOOL_STOP        = 41  ' stop_mask(0/3全停,1公转,2自转),wait_stop,timeout_ms,0,0,0
 
-    ' CTRL 混合轨迹执行状态
+    ' CTRL 混合轨迹执行状态：正常消费态 < 10，等待/保持态 >= 10，热路径仅 1 条 IF 分流
     GLOBAL CONST EXEC_NORMAL           = 0
-    GLOBAL CONST EXEC_WAIT_NORMAL_IDLE = 1
     GLOBAL CONST EXEC_FORCE            = 2
-    GLOBAL CONST EXEC_WAIT_FORCE_IDLE  = 3
-    GLOBAL CONST EXEC_WAIT_ALL_IDLE    = 4
+    GLOBAL CONST EXEC_FORCE_HOLD       = 10
+    GLOBAL CONST EXEC_FORCE_WAIT_READY = 11
+    GLOBAL CONST EXEC_WAIT_TOOL        = 12
+    GLOBAL CONST EXEC_WAIT_NORMAL_IDLE = 13
+    GLOBAL CONST EXEC_WAIT_FORCE_IDLE  = 14
+    GLOBAL CONST EXEC_WAIT_ALL_IDLE    = 15
 
     GLOBAL CONST FORCE_MODE_IDLE   = 0
     GLOBAL CONST FORCE_MODE_SEARCH = 1
@@ -205,6 +216,7 @@ GLOBAL SUB GLOBAL_DEF()
     GLOBAL CONST TASK_CATR_JOG      = 3
     GLOBAL CONST TASK_TRAJ          = 4
     GLOBAL CONST TASK_CTRL          = 5  ' 统一伺服周期任务：状态采样与闭环控制共用
+    GLOBAL CONST TASK_TOOL_ROT      = 6  ' 自转电机启动与梯度加速任务，到位后自动退出释放
 
 
     ' error code
@@ -223,6 +235,8 @@ GLOBAL SUB GLOBAL_DEF()
     GLOBAL CONST ERR_FORCE_PARAM_INVALID  = 1012
     GLOBAL CONST ERR_TOOL_RUNNING         = 1013
     GLOBAL CONST ERR_TOOL_SPEED_INVALID   = 1014
+    GLOBAL CONST ERR_FORCE_WAIT_TIMEOUT   = 1015
+    GLOBAL CONST ERR_TOOL_SYNC_TIMEOUT    = 1016
 
     
 

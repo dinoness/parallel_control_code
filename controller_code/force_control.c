@@ -28,6 +28,12 @@ static fp32 fz_raw;               // 本周期 Fz 有符号原始码
 static uint32 stream_count;       // 高频环形区已提交帧数
 static uint32 stream_write_index; // 高频环形区下一帧写入位置
 
+// 公转轴5编码器常驻测速状态（在 ForceSample 中 1kHz 持续更新，CtrlClear 不清零，
+// 保证普通段与力控段均可实时获取公转实测转速）
+static int64  rev_mpos_last;
+static uint8  rev_mpos_valid;
+static fp32   rev_rpm_filt;
+
 
 // 判断双精度浮点数是否为有限数（排除 NaN / +/-Inf），不依赖 <math.h> 宏
 static int IsFiniteTableVal(TYPE_TABLE v)
@@ -127,6 +133,12 @@ int CtrlInit(void)
     p_table[FORCE_STREAM_TABLE_BASE] = 0.0;
     p_table[FORCE_STREAM_TABLE_BASE + 1] = 0.0;
 
+    // 公转轴5常驻测速状态初始化
+    rev_mpos_last = 0;
+    rev_mpos_valid = 0;
+    rev_rpm_filt = 0.0f;
+    p_table[FORCE_TABLE_RC_DIAG_RPM] = 0.0;
+
     // 固定阻抗参数
     _impedance_para.m = 0.0f;
     _impedance_para.b = 38500.0f;
@@ -143,7 +155,7 @@ int CtrlInit(void)
 
     // 重复控制（并联插入式零相位 RC）C 内调参区
     // 整定顺序：先保持 kr=1e-5f、gamma=0.96f，试扫 lead_m (4/8/12/16) 找到收敛最快值，再逐步加大 kr (最高约 5e-5f)
-    _rc_para.enable = 0;            // 0=关闭(纯PID)，1=开启重复控制
+    _rc_para.enable = 1;            // 0=关闭(纯PID)，1=开启重复控制
     _rc_para.lead_m = 20;            // 相位超前拍数 m (ms)
     _rc_para.kr = 2.0e-5f;          // 学习增益 (m/N)，保守起步约 0.2*kp
     _rc_para.gamma = 0.96f;         // 内模遗忘因子 (0.95~0.98)
@@ -224,7 +236,7 @@ static void RCWriteDiag(uint8 state, fp32 u_rc_m)
     }
 
     p_table[FORCE_TABLE_RC_DIAG_STATE]  = (TYPE_TABLE)state;
-    p_table[FORCE_TABLE_RC_DIAG_RPM]    = (TYPE_TABLE)_rc_state.rpm_actual_filt;
+    p_table[FORCE_TABLE_RC_DIAG_RPM]    = (TYPE_TABLE)rev_rpm_filt;
     p_table[FORCE_TABLE_RC_DIAG_OUT_UM] = (TYPE_TABLE)(u_rc_m * 1e6f);
 }
 
@@ -291,7 +303,7 @@ static fp32 RCApplyQFilter(const fp32 *buf, uint32 write_idx, fp32 delay_f)
     return (1.0f - frac) * s0 + frac * s1;
 }
 
-// 更新公转轴5编码器实测转速（1kHz 周期调用）
+// 更新公转轴5编码器实测转速（在 ForceSample 中 1kHz 常驻调用）
 static void RCUpdateRevSpeed(void)
 {
     int64 mpos_now;
@@ -299,21 +311,23 @@ static void RCUpdateRevSpeed(void)
     fp32 rpm_inst;
 
     mpos_now = motionrt_getpulmpos(FORCE_TOOL_REV_AXIS);
-    if(_rc_state.rev_mpos_valid == 0)
+    if(rev_mpos_valid == 0)
     {
-        _rc_state.rev_mpos_last = mpos_now;
-        _rc_state.rev_mpos_valid = 1;
-        _rc_state.rpm_actual_filt = 0.0f;
+        rev_mpos_last = mpos_now;
+        rev_mpos_valid = 1;
+        rev_rpm_filt = 0.0f;
+        p_table[FORCE_TABLE_RC_DIAG_RPM] = 0.0;
         return;
     }
 
-    dp = mpos_now - _rc_state.rev_mpos_last;
-    _rc_state.rev_mpos_last = mpos_now;
+    dp = mpos_now - rev_mpos_last;
+    rev_mpos_last = mpos_now;
 
     // 1ms 采样下的瞬时转速：(|dp| / 2^23) * 60000 rpm，时间常数约 200ms (fc≈0.8Hz) 一阶滤波，
     // 平滑每圈抛光摩擦负载起伏导致的瞬时转速纹波，同时保留停机/调速的快速响应
     rpm_inst = (fp32)fabs((double)dp) * (60000.0f / FORCE_TOOL_REV_PULSES_PER_REV);
-    _rc_state.rpm_actual_filt = 0.995f * _rc_state.rpm_actual_filt + 0.005f * rpm_inst;
+    rev_rpm_filt = 0.995f * rev_rpm_filt + 0.005f * rpm_inst;
+    p_table[FORCE_TABLE_RC_DIAG_RPM] = (TYPE_TABLE)rev_rpm_filt;
 }
 
 // 并联插入式零相位重复控制：内部完成门控判定、去直流、内模更新与软切入，输出单位为 m
@@ -363,7 +377,7 @@ static fp32 RCCtrlStep(fp32 f_err, fp32 f_remove_tool, uint8 ramp_done, uint8 to
     }
 
     // 门控3：校验轴5编码器实测转速是否稳定跟踪目标转速（带防抖，防止圈内瞬时负载抖动误清零）
-    rpm_err = (fp32)fabs(_rc_state.rpm_actual_filt - rpm_cmd);
+    rpm_err = (fp32)fabs(rev_rpm_filt - rpm_cmd);
     if(rpm_err > _rc_para.rpm_tol_ratio * rpm_cmd)
     {
         if(_rc_state.rpm_err_count < RC_RPM_ERR_RESET_TICKS)
@@ -606,6 +620,35 @@ int CtrlPara(fp32 f_target, fp32 contact_threshold, fp32 ramp_step, fp32 max_adj
     return FORCE_CTRL_OK;
 }
 
+int ForceWaitCfg(fp32 force_tol, fp32 settle_ms, fp32 timeout_ms)
+{
+    if(flag_init == 0 || p_table == 0)
+    {
+        return FORCE_CTRL_ERROR;
+    }
+
+    if(!IsFiniteTableVal((TYPE_TABLE)force_tol) || !IsFiniteTableVal((TYPE_TABLE)settle_ms)
+       || !IsFiniteTableVal((TYPE_TABLE)timeout_ms))
+    {
+        return FORCE_CTRL_PARAM_ERROR;
+    }
+
+    if(force_tol <= 0.0f || settle_ms < 1.0f || timeout_ms < settle_ms)
+    {
+        return FORCE_CTRL_PARAM_ERROR;
+    }
+
+    _force_state.wait_tol = force_tol;
+    _force_state.wait_settle_req = (uint32)(settle_ms + 0.5f);
+    _force_state.wait_timeout_req = (uint32)(timeout_ms + 0.5f);
+    _force_state.wait_settle_cnt = 0u;
+    _force_state.wait_elapsed = 0u;
+    _force_state.wait_active = 1u;
+    p_table[FORCE_TABLE_WAIT_STATE] = (TYPE_TABLE)FORCE_WAIT_IDLE;
+
+    return FORCE_CTRL_OK;
+}
+
 int CtrlClear(void)
 {
     _force_params.f_target = 0.0f;
@@ -619,6 +662,12 @@ int CtrlClear(void)
     _force_state.u_out_last = 0.0f;
     _force_state.contact_count = 0;
     _force_state.flag_contacted = 0;
+    _force_state.wait_tol = 0.0f;
+    _force_state.wait_settle_req = 0u;
+    _force_state.wait_timeout_req = 0u;
+    _force_state.wait_settle_cnt = 0u;
+    _force_state.wait_elapsed = 0u;
+    _force_state.wait_active = 0u;
 
     _impedance_para.e1 = 0.0f;
     _impedance_para.e2 = 0.0f;
@@ -630,12 +679,18 @@ int CtrlClear(void)
     memset(&_rc_state, 0, sizeof(_rc_state));
     RCWriteDiag(0u, 0.0f);
 
+    if(p_table != 0)
+    {
+        p_table[FORCE_TABLE_DIAG_FORCE] = 0.0;
+        p_table[FORCE_TABLE_WAIT_STATE] = (TYPE_TABLE)FORCE_WAIT_IDLE;
+    }
+
     ClearAdjustmentOutput();
     return FORCE_CTRL_OK;
 }
 
 
-// 每伺服周期由 BASIC 调用一次：使能判断、AIN 采集、无分支补码转换、1kHz 环形区写入。
+// 每伺服周期由 BASIC 调用一次：轴5测速、使能判断、AIN 采集、无分支补码转换、1kHz 环形区写入。
 // 返回采样计数（BASIC 的 10ms 低频维护据此做断流检测）；模块未初始化返回 -1。
 int ForceSample(void)
 {
@@ -645,6 +700,9 @@ int ForceSample(void)
     {
         return -1;
     }
+
+    // 1kHz 常驻更新公转轴5实测转速到 TABLE(448)，普通段和力控段均可直接读取
+    RCUpdateRevSpeed();
 
     // 使能判断在 C 内完成：TABLE(410)=0 时不采样、计数停，保持断流检测语义。
     // 节点掉线由 BASIC 低频维护的 NODE_STATUS 置 INVALID 拦截，不在此处判断。
@@ -677,6 +735,7 @@ int ForceCtrlMgr(void)
     fp32 theta;
     fp32 dz_sensor;
     fp32 dz_base;
+    uint8 ramp_done;
 
     if(flag_init == 0 || p_table == 0 || _force_params.adj_max <= 0.0f)
     {
@@ -700,9 +759,9 @@ int ForceCtrlMgr(void)
 
     // 去除随姿态变化的末端工具重力，g_tool为水平放置时的标定值
     f_remove_tool = f_sensor_flt - g_tool * cos(theta);
+    p_table[FORCE_TABLE_DIAG_FORCE] = (TYPE_TABLE)f_remove_tool;
 
-    // 每周期持续更新公转轴5编码器实测转速，确保接触后立即获得有效测速，无首拍跳变
-    RCUpdateRevSpeed();
+    ramp_done = 0u;
 
     if(_force_state.flag_contacted == 0)
     {
@@ -778,10 +837,36 @@ int ForceCtrlMgr(void)
     }
     else
     {
-        uint8 ramp_done = (fabs(_force_state.f_ref_effective - _force_params.f_target) < 1e-3f) ? 1 : 0;
+        ramp_done = (fabs(_force_state.f_ref_effective - _force_params.f_target) < 1e-3f) ? 1u : 0u;
         dz_base = _force_state.contact_base * 1e6f;
         // dz_sensor = ImpedanceCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD);
         dz_sensor = ForceHoldCtrl(f_remove_tool, _force_state.f_ref_effective, FORCE_V_MAX_HOLD, ramp_done) * 1e6f;
+    }
+
+    // 接触力达标判定（CMD_FORCE_WAIT_READY 激活时生效）：斜坡完成且实际接触力连续稳态达标
+    if(_force_state.wait_active != 0u)
+    {
+        ++_force_state.wait_elapsed;
+        if(_force_state.flag_contacted != 0u && ramp_done != 0u
+           && (fp32)fabs((double)(f_remove_tool - _force_params.f_target)) <= _force_state.wait_tol)
+        {
+            ++_force_state.wait_settle_cnt;
+            if(_force_state.wait_settle_cnt >= _force_state.wait_settle_req)
+            {
+                _force_state.wait_active = 0u;
+                p_table[FORCE_TABLE_WAIT_STATE] = (TYPE_TABLE)FORCE_WAIT_READY;
+            }
+        }
+        else
+        {
+            _force_state.wait_settle_cnt = 0u;
+        }
+
+        if(_force_state.wait_active != 0u && _force_state.wait_elapsed >= _force_state.wait_timeout_req)
+        {
+            _force_state.wait_active = 0u;
+            p_table[FORCE_TABLE_WAIT_STATE] = (TYPE_TABLE)FORCE_WAIT_TIMEOUT;
+        }
     }
 
     // 将法向调整量变换到基坐标系，基坐标系 Z 搜索基准直接叠加到 Z 分量，写回BASIC
