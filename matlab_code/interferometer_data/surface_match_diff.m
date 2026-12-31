@@ -315,8 +315,8 @@ if export_spot
         spot_export_names = cell(1, n_spots);
 
         fprintf('\n====================== 抛光斑提取与批量导出汇总 (共 %d 个) ======================\n', n_spots);
-        fprintf('序号  名称          全局中心 (mm)        峰值深度(nm)  等效直径(mm)  去除体积(mm^3)   尺寸(px)\n');
-        fprintf('------------------------------------------------------------------------------------------\n');
+        fprintf('序号  名称          全局中心 (mm)        峰值深度(nm)  等效/包络直径(mm)  去除体积(mm^3)   尺寸(px)\n');
+        fprintf('---------------------------------------------------------------------------------------------------\n');
 
         contour_colors = {'k', 'w', [0.0, 1.0, 1.0], [1.0, 1.0, 0.0], [0.2, 1.0, 0.3], [1.0, 0.5, 1.0]};
 
@@ -334,28 +334,32 @@ if export_spot
             spots(k).export_path = spot_out_paths{k};
 
             meta_extra = struct( ...
-                'ref_file',            S_ref.name, ...
-                'mov_file',            S_mov.name, ...
-                'spot_index',          k, ...
-                'spot_label',          disp_lbl, ...
-                'select_mode',         sk.select_mode_used, ...
-                'center_mode',         spot_center_mode, ...
-                'center_x_global_mm',  sk.center_x_global_mm, ...
-                'center_y_global_mm',  sk.center_y_global_mm, ...
-                'spot_radius_mm',      sk.equiv_radius_mm, ...
-                'local_zero_shift_nm', sk.local_zero_nm, ...
-                'local_bg_sigma_nm',   sk.local_sigma_nm, ...
-                'edge_threshold_nm',   sk.edge_thr_nm, ...
-                'repaired_nan_count',  sk.repaired_nan_count, ...
-                'created_at',          char(datetime('now', 'Format', 'yyyy-MM-dd HH:mm:ss')));
+                'ref_file',             S_ref.name, ...
+                'mov_file',             S_mov.name, ...
+                'spot_index',           k, ...
+                'spot_label',           disp_lbl, ...
+                'select_mode',          sk.select_mode_used, ...
+                'center_mode',          spot_center_mode, ...
+                'center_x_global_mm',   sk.center_x_global_mm, ...
+                'center_y_global_mm',   sk.center_y_global_mm, ...
+                'spot_radius_mm',       sk.equiv_radius_mm, ...
+                'spot_outer_radius_mm', sk.outer_radius_mm, ...
+                'local_zero_shift_nm',  sk.local_zero_nm, ...
+                'local_tilt_x_nm_mm',   sk.local_tilt_x_nm_mm, ...
+                'local_tilt_y_nm_mm',   sk.local_tilt_y_nm_mm, ...
+                'local_bg_sigma_nm',    sk.local_sigma_nm, ...
+                'edge_threshold_nm',    sk.edge_thr_nm, ...
+                'edge_thr_high_nm',     sk.thr_high_nm, ...
+                'repaired_nan_count',   sk.repaired_nan_count, ...
+                'created_at',           char(datetime('now', 'Format', 'yyyy-MM-dd HH:mm:ss')));
 
             saveSpotDat(spot_out_paths{k}, sk.Z_nm, sk.x_mm, sk.y_mm, ...
                 sk.px_mm, sk.peak_depth_nm, sk.removal_vol_mm3, meta_extra);
 
-            fprintf('#%-3d  %-12s  (%+6.2f, %+6.2f)     %8.1f      %7.2f       %.4e      %dx%d\n', ...
+            fprintf('#%-3d  %-12s  (%+6.2f, %+6.2f)     %8.1f     %6.2f / %-6.2f    %.4e      %dx%d\n', ...
                 k, disp_lbl, sk.center_x_global_mm, sk.center_y_global_mm, ...
-                sk.peak_depth_nm, 2 * sk.equiv_radius_mm, sk.removal_vol_mm3, ...
-                size(sk.Z_nm, 1), size(sk.Z_nm, 2));
+                sk.peak_depth_nm, 2 * sk.equiv_radius_mm, 2 * sk.outer_radius_mm, ...
+                sk.removal_vol_mm3, size(sk.Z_nm, 1), size(sk.Z_nm, 2));
 
             % 在 Figure 1 作差图上叠加显示该斑轮廓、中心与编号标签
             if isvalid(ax_diff)
@@ -840,7 +844,8 @@ function spots = extractPolishingSpots(res, opts)
 end
 
 function spot = extractSingleSpotFromCircle(res, roi_cx_mm, roi_cy_mm, roi_r_mm, opts, select_mode)
-    % 对单个圆框 ROI 执行局部校平、边缘提取、中心精定位、空洞修补与原始网格裁切
+    % 对单个圆框 ROI 执行局部平面校平(Piston+Tip+Tilt)、双阈值滞后边缘提取、
+    % 中心精定位、空洞修补、外缘平滑羽化与原始网格裁切
     Zdiff = res.Zdiff;
     x_mm  = res.x_mm;
     y_mm  = res.y_mm;
@@ -848,25 +853,33 @@ function spot = extractSingleSpotFromCircle(res, roi_cx_mm, roi_cy_mm, roi_r_mm,
     [H, W] = size(Zdiff);
     [Xmm, Ymm] = meshgrid(x_mm, y_mm);
 
-    % 1. 构建圆选区及其外围背景环带（85%~100% 半径）
-    dist_roi = hypot(Xmm - roi_cx_mm, Ymm - roi_cy_mm);
+    % 1. 构建圆选区及初步外围背景环带（优先 88%~100% 半径，降低手动框偏小压到斑缘的风险）
+    dx_roi = Xmm - roi_cx_mm;
+    dy_roi = Ymm - roi_cy_mm;
+    dist_roi = hypot(dx_roi, dy_roi);
     in_circle = dist_roi <= roi_r_mm;
     valid_in  = in_circle & ~isnan(Zdiff);
     assert(nnz(valid_in) >= 50, '框选区域内有效像素过少。');
 
-    ring_mask = (dist_roi >= 0.85 * roi_r_mm) & in_circle & ~isnan(Zdiff);
+    ring_mask = (dist_roi >= 0.88 * roi_r_mm) & valid_in;
+    if nnz(ring_mask) < 60
+        ring_mask = (dist_roi >= 0.80 * roi_r_mm) & valid_in;
+    end
     if nnz(ring_mask) < 30
         ring_mask = valid_in;
     end
-    ring_vals = Zdiff(ring_mask);
-    local_zero_nm = median(ring_vals);
-    local_sigma_nm = 1.4826 * median(abs(ring_vals - local_zero_nm));
-    if local_sigma_nm < 1.0
+
+    % 初步鲁棒局部平面拟合（Piston + Tip + Tilt）
+    [plane_coef, ring_res] = fitRobustLocalPlane(dx_roi(ring_mask), dy_roi(ring_mask), Zdiff(ring_mask));
+    local_sigma_nm = 1.4826 * median(abs(ring_res - median(ring_res)));
+    if isnan(local_sigma_nm) || local_sigma_nm <= 0
         local_sigma_nm = res.bg_rms_nm;
+    else
+        local_sigma_nm = max(local_sigma_nm, 0.5);
     end
 
-    % 2. 转为正值去除深度（nm），并在选区内做轻度平滑用于稳健定中心与边缘
-    R_raw = -(Zdiff - local_zero_nm);
+    bg_plane = plane_coef(1) * dx_roi + plane_coef(2) * dy_roi + plane_coef(3);
+    R_raw = -(Zdiff - bg_plane);
     R_in_nan = R_raw;
     R_in_nan(~in_circle) = nan;
     R_sm = smoothNaN(R_in_nan, 2.0);
@@ -876,25 +889,137 @@ function spot = extractSingleSpotFromCircle(res, roi_cx_mm, roi_cy_mm, roi_r_mm,
     assert(peak_sm > max(3 * local_sigma_nm, 20), ...
         '所选区域内未检测到显著抛光去除斑（峰值 %.1f nm）。', peak_sm);
 
-    % 3. 自适应边缘阈值提取主连通抛光斑轮廓
-    edge_thr_nm = max(3.0 * local_sigma_nm, 0.015 * peak_sm);
-    bw_spot = (R_sm > edge_thr_nm) & in_circle;
-    bw_spot = imclose(bw_spot, strel('disk', 2));
-    bw_spot = imfill(bw_spot, 'holes');
+    % 2. 基于粗提取斑核排除斑体及外扩 1.2 mm 保护带，利用剩余纯背景精修局部平面
+    coarse_thr = max(3.0 * local_sigma_nm, 0.03 * peak_sm);
+    bw_coarse = (R_sm > coarse_thr) & in_circle;
+    bw_coarse = imfill(imclose(bw_coarse, strel('disk', 2)), 'holes');
+    Lc = bwlabel(bw_coarse);
+    lbl_c = Lc(pk_r, pk_c);
+    if lbl_c > 0
+        core_coarse = (Lc == lbl_c);
+    else
+        core_coarse = bw_coarse;
+    end
+    guard_px = max(3, round(1.2 / px_mm));
+    bg_mask = valid_in & ~imdilate(core_coarse, strel('disk', guard_px));
+    if nnz(bg_mask) >= 100
+        [plane_coef, bg_res] = fitRobustLocalPlane(dx_roi(bg_mask), dy_roi(bg_mask), Zdiff(bg_mask));
+        local_sigma_nm = 1.4826 * median(abs(bg_res - median(bg_res)));
+        if isnan(local_sigma_nm) || local_sigma_nm <= 0
+            local_sigma_nm = res.bg_rms_nm;
+        else
+            local_sigma_nm = max(local_sigma_nm, 0.5);
+        end
+        bg_plane = plane_coef(1) * dx_roi + plane_coef(2) * dy_roi + plane_coef(3);
+        R_raw = -(Zdiff - bg_plane);
+        R_in_nan = R_raw;
+        R_in_nan(~in_circle) = nan;
+        R_sm = smoothNaN(R_in_nan, 2.0);
+        [peak_sm, lin_peak] = max(R_sm(:), [], 'omitnan');
+        [pk_r, pk_c] = ind2sub([H, W], lin_peak);
+    else
+        bg_mask = ring_mask;
+    end
 
-    L = bwlabel(bw_spot);
+    local_zero_nm       = plane_coef(3);
+    local_tilt_x_nm_mm  = plane_coef(1);
+    local_tilt_y_nm_mm  = plane_coef(2);
+
+    % 估算平滑图 R_sm 在纯背景区的噪声水平（用于设定滞后低阈值，避免过度裁剪裙边）
+    sm_bg_vals = R_sm(bg_mask & ~isnan(R_sm));
+    if numel(sm_bg_vals) >= 30
+        sm_sigma_nm = 1.4826 * median(abs(sm_bg_vals - median(sm_bg_vals)));
+    else
+        sm_sigma_nm = 0.5 * local_sigma_nm;
+    end
+    if isnan(sm_sigma_nm) || sm_sigma_nm <= 0
+        sm_sigma_nm = 0.5 * local_sigma_nm;
+    end
+    sm_sigma_nm = max(sm_sigma_nm, 0.5);
+
+    % 3. 高信噪比核心斑定位 + 方位中位数径向剖面定外缘半径（保证圆形光滑边界、避免低阈值噪声毛刺）
+    thr_high_nm = max([3.0 * sm_sigma_nm, 2.0 * local_sigma_nm, 0.015 * peak_sm]);
+    bw_seed = (R_sm > thr_high_nm) & in_circle;
+    bw_seed = imclose(bw_seed, strel('disk', 2));
+    bw_seed = imfill(bw_seed, 'holes');
+
+    L = bwlabel(bw_seed);
     lbl = L(pk_r, pk_c);
     if lbl == 0
-        cc = bwconncomp(bw_spot);
+        cc = bwconncomp(bw_seed);
+        assert(cc.NumObjects > 0, '未能提取到有效抛光斑核心区域。');
         [~, big_i] = max(cellfun(@numel, cc.PixelIdxList));
-        spot_mask = false(H, W);
-        spot_mask(cc.PixelIdxList{big_i}) = true;
+        seed_mask = false(H, W);
+        seed_mask(cc.PixelIdxList{big_i}) = true;
     else
-        spot_mask = (L == lbl);
+        seed_mask = (L == lbl);
     end
-    spot_mask = imdilate(spot_mask, strel('disk', 1)) & in_circle;
 
-    % 4. 修补抛光斑内部极小 NaN 空洞（保证导出矩阵无 NaN）
+    % 对高信噪比核心斑轮廓做圆拟合，确定外缘同心几何中心，消除局部背景起伏对形状的干扰
+    [py_s, px_s] = find(bwperim(seed_mask));
+    if numel(px_s) >= 20
+        [geom_cx_mm, geom_cy_mm, r_seed_fit] = fitCircleKasa(x_mm(px_s), y_mm(py_s));
+    else
+        geom_cx_mm = x_mm(pk_c);
+        geom_cy_mm = y_mm(pk_r);
+        r_seed_fit = sqrt(nnz(seed_mask) * (px_mm^2) / pi);
+    end
+    if ~isfinite(geom_cx_mm) || ~isfinite(geom_cy_mm) || ~isfinite(r_seed_fit) || ...
+       hypot(geom_cx_mm - x_mm(pk_c), geom_cy_mm - y_mm(pk_r)) > 0.5 * roi_r_mm
+        geom_cx_mm = mean(x_mm(px_s));
+        geom_cy_mm = mean(y_mm(py_s));
+        r_seed_fit = sqrt(nnz(seed_mask) * (px_mm^2) / pi);
+    end
+
+    dist_geom = hypot(Xmm - geom_cx_mm, Ymm - geom_cy_mm);
+    r_seed_p98 = prctile(dist_geom(seed_mask), 98);
+
+    % 沿环带统计方位中位数径向剖面：360° 环带统计大幅压低随机噪声与单侧背景起伏，精准定位裙边归零半径
+    edge_thr_nm = max([0.35 * sm_sigma_nm, 0.001 * peak_sm, 0.8]);
+    edge_thr_nm = min(edge_thr_nm, 0.25 * thr_high_nm);
+
+    bin_w = max(0.10, 2.0 * px_mm);
+    max_in_roi = roi_r_mm - hypot(geom_cx_mm - roi_cx_mm, geom_cy_mm - roi_cy_mm);
+    r_max_search = min(max_in_roi, r_seed_fit + max(2.5, 0.45 * r_seed_fit));
+    r_max_search = max(r_max_search, r_seed_p98);
+
+    r_grid = (0.5 * bin_w):bin_w:r_max_search;
+    prof_med = nan(size(r_grid));
+    for ir = 1:numel(r_grid)
+        rmask = (dist_geom >= r_grid(ir) - 0.5 * bin_w) & ...
+                (dist_geom <  r_grid(ir) + 0.5 * bin_w) & valid_in;
+        if nnz(rmask) >= 20
+            prof_med(ir) = median(R_raw(rmask));
+        end
+    end
+    prof_sm = movmean(prof_med, 3, 'omitnan');
+
+    search_idx = find(r_grid >= 0.90 * r_seed_fit & ~isnan(prof_sm));
+    below_rel = find(prof_sm(search_idx) <= edge_thr_nm, 1, 'first');
+    if ~isempty(below_rel)
+        i2 = search_idx(below_rel);
+        if below_rel > 1
+            i1 = search_idx(below_rel - 1);
+            v1 = prof_sm(i1);
+            v2 = prof_sm(i2);
+            if v1 > v2
+                frac = (v1 - edge_thr_nm) / (v1 - v2);
+                R_edge_mm = r_grid(i1) + max(0, min(1, frac)) * (r_grid(i2) - r_grid(i1));
+            else
+                R_edge_mm = r_grid(i2);
+            end
+        else
+            R_edge_mm = r_grid(i2);
+        end
+    else
+        R_edge_mm = r_max_search;
+    end
+    R_edge_mm = max(R_edge_mm, r_seed_p98);
+
+    % 以光滑圆形支集作为抛光斑外轮廓（斑内 2D 实测去除形貌保持完全原样，不做轴对称平均）
+    spot_mask = (dist_geom <= R_edge_mm) & in_circle;
+
+    % 4. 修补抛光斑内部极小 NaN 空洞（保证导出矩阵无 NaN），并在圆轮廓外做连续径向余弦平滑归零
     R_clean = R_raw;
     internal_nan = spot_mask & isnan(R_clean);
     repaired_nan_count = nnz(internal_nan);
@@ -906,10 +1031,16 @@ function spot = extractSingleSpotFromCircle(res, roi_cx_mm, roi_cy_mm, roi_r_mm,
         R_clean(internal_nan) = F_fill(qx, qy);
     end
 
-    % 斑外背景与负值统一置 0
+    taper_mm = max(0.30, 5.0 * px_mm); % 轮廓外约 0.30 mm 连续径向余弦羽化带，消除边界阶跃
+    taper_zone = (dist_geom > R_edge_mm) & (dist_geom <= R_edge_mm + taper_mm) & in_circle & ~isnan(R_clean);
+
     R_spot_full = zeros(H, W);
     valid_spot = spot_mask & ~isnan(R_clean);
     R_spot_full(valid_spot) = max(0, R_clean(valid_spot));
+    if any(taper_zone(:))
+        taper_w = 0.5 * (1.0 + cos(pi * (dist_geom(taper_zone) - R_edge_mm) / taper_mm));
+        R_spot_full(taper_zone) = max(0, R_clean(taper_zone)) .* taper_w;
+    end
 
     % 5. 精定位抛光斑中心（支持 'peak' 或 'centroid'）
     [sy, sx] = find(valid_spot);
@@ -934,10 +1065,11 @@ function spot = extractSingleSpotFromCircle(res, roi_cx_mm, roi_cy_mm, roi_r_mm,
     center_x_global_mm = x_mm(1) + (xc_px - 1) * px_mm;
     center_y_global_mm = y_mm(1) + (yc_px - 1) * px_mm;
 
-    % 6. 以斑中心为基准对称裁切原始网格（保持原始像素步长 px_mm，不重采样）
+    % 6. 以斑中心为基准对称裁切原始网格（包含羽化带，保持原始像素步长 px_mm，不重采样）
+    [ey, ex] = find(valid_spot | taper_zone);
     c_idx = round(xc_px);
     r_idx = round(yc_px);
-    half_w = max([abs(sx - c_idx); abs(sy - r_idx)]) + max(0, round(opts.pad_px));
+    half_w = max([abs(ex - c_idx); abs(ey - r_idx)]) + max(0, round(opts.pad_px));
 
     r1 = max(1, r_idx - half_w);
     r2 = min(H, r_idx + half_w);
@@ -961,6 +1093,12 @@ function spot = extractSingleSpotFromCircle(res, roi_cx_mm, roi_cy_mm, roi_r_mm,
     peak_depth_nm   = max(Z_export(:));
     removal_vol_mm3 = sum(Z_export(:)) * 1e-6 * (px_mm^2);
     equiv_radius_mm = sqrt(nnz(spot_mask) * (px_mm^2) / pi);
+    if ~isempty(contour_global_x_mm)
+        outer_radius_mm = prctile(hypot(contour_global_x_mm - center_x_global_mm, ...
+                                        contour_global_y_mm - center_y_global_mm), 95);
+    else
+        outer_radius_mm = equiv_radius_mm;
+    end
 
     spot.Z_nm                = Z_export;
     spot.x_mm                = x_spot_mm;
@@ -972,9 +1110,14 @@ function spot = extractSingleSpotFromCircle(res, roi_cx_mm, roi_cy_mm, roi_r_mm,
     spot.peak_depth_nm       = peak_depth_nm;
     spot.removal_vol_mm3     = removal_vol_mm3;
     spot.equiv_radius_mm     = equiv_radius_mm;
+    spot.outer_radius_mm     = outer_radius_mm;
     spot.local_zero_nm       = local_zero_nm;
+    spot.local_tilt_x_nm_mm  = local_tilt_x_nm_mm;
+    spot.local_tilt_y_nm_mm  = local_tilt_y_nm_mm;
     spot.local_sigma_nm      = local_sigma_nm;
+    spot.sm_sigma_nm         = sm_sigma_nm;
     spot.edge_thr_nm         = edge_thr_nm;
+    spot.thr_high_nm         = thr_high_nm;
     spot.repaired_nan_count  = repaired_nan_count;
     spot.select_mode_used    = select_mode;
     spot.contour_global_x_mm = contour_global_x_mm;
@@ -982,6 +1125,65 @@ function spot = extractSingleSpotFromCircle(res, roi_cx_mm, roi_cy_mm, roi_r_mm,
     spot.contour_local_x_mm  = contour_global_x_mm - center_x_global_mm;
     spot.contour_local_y_mm  = contour_global_y_mm - center_y_global_mm;
     spot.roi_r_mm            = roi_r_mm;
+end
+
+function [coef, resid] = fitRobustLocalPlane(dx, dy, z)
+    % 鲁棒拟合局部背景平面 z ≈ coef(1)*dx + coef(2)*dy + coef(3)（Piston + Tip + Tilt）
+    dx = dx(:);
+    dy = dy(:);
+    z  = z(:);
+    c0 = median(z);
+    coef = [0; 0; c0];
+    resid = z - c0;
+
+    n = numel(z);
+    if n < 30
+        return;
+    end
+    sx = std(dx);
+    sy = std(dy);
+    if sx < 1e-3 || sy < 1e-3
+        return;
+    end
+
+    A_norm = [dx / sx, dy / sy, ones(n, 1)];
+    coef_n = [0; 0; c0];
+    for it = 1:10
+        r = z - A_norm * coef_n;
+        med_r = median(r);
+        s_mad = 1.4826 * median(abs(r - med_r));
+        if it <= 3
+            delta = max(1.5 * s_mad, 4.0);
+            ar = abs(r);
+            w = ones(n, 1);
+            idx = ar > delta;
+            w(idx) = delta ./ ar(idx);
+        else
+            c_tuk = max(4.685 * s_mad, 8.0);
+            u = r / c_tuk;
+            w = (abs(u) < 1) .* (1 - u.^2).^2;
+            % 抛光斑边缘仅向负方向凹陷，对显著负残差额外清零防止拉偏局部背景平面
+            w(r < -max(3.0 * s_mad, 6.0)) = 0;
+        end
+
+        if nnz(w > 1e-4) < 20
+            break;
+        end
+        Aw = A_norm .* w;
+        H = Aw' * A_norm;
+        if rcond(H) < 1e-8
+            break;
+        end
+        coef_new = H \ (Aw' * z);
+        if max(abs(coef_new - coef_n)) < 1e-4
+            coef_n = coef_new;
+            break;
+        end
+        coef_n = coef_new;
+    end
+
+    coef = [coef_n(1) / sx; coef_n(2) / sy; coef_n(3)];
+    resid = z - (coef(1) * dx + coef(2) * dy + coef(3));
 end
 
 function roi_list = selectSpotCirclesInteractive(res)
@@ -1328,8 +1530,9 @@ function fig3 = plotExportedSpot(spot, export_name, spot_idx, spot_lbl)
     plot(0, 0, 'w+', 'MarkerSize', 11, 'LineWidth', 1.8);
     hold off;
     xlabel('X (mm, 相对斑中心)'); ylabel('Y (mm, 相对斑中心)');
-    title(sprintf('2D 去除深度 (%d×%d px)\n峰值 = %.1f nm, 等效直径 = %.2f mm', ...
-        size(spot.Z_nm, 1), size(spot.Z_nm, 2), spot.peak_depth_nm, 2 * spot.equiv_radius_mm));
+    title(sprintf('2D 去除深度 (%d×%d px)\n峰值 = %.1f nm, 等效直径 = %.2f mm (包络 %.2f mm)', ...
+        size(spot.Z_nm, 1), size(spot.Z_nm, 2), spot.peak_depth_nm, ...
+        2 * spot.equiv_radius_mm, 2 * spot.outer_radius_mm));
 
     % (1,2) 3D 去除形貌
     nexttile(t3);
@@ -1381,11 +1584,12 @@ function fig3 = plotExportedSpot(spot, export_name, spot_idx, spot_lbl)
          sprintf('真实分辨率: %.2f px/mm | 高度单位: nm (正值=去除深度)', spot.px_per_mm), ...
          sprintf('坐标范围: X \\in [%.2f, %.2f] mm, Y \\in [%.2f, %.2f] mm', ...
             spot.x_mm(1), spot.x_mm(end), spot.y_mm(1), spot.y_mm(end)), ...
-         sprintf('选定方式: %s | 局部零面校平: %+.2f nm', spot.select_mode_used, spot.local_zero_nm), ...
-         sprintf('边缘阈值: %.1f nm (局部 \\sigma = %.2f nm) | 修补NaN: %d', ...
-            spot.edge_thr_nm, spot.local_sigma_nm, spot.repaired_nan_count), ...
-         sprintf('最大去除深度: %.1f nm | 等效直径: %.2f mm', ...
-            spot.peak_depth_nm, 2 * spot.equiv_radius_mm), ...
+         sprintf('选定方式: %s | 局部平面校平: Z_0=%+.2f nm, 斜率=(%+.2f, %+.2f) nm/mm', ...
+            spot.select_mode_used, spot.local_zero_nm, spot.local_tilt_x_nm_mm, spot.local_tilt_y_nm_mm), ...
+         sprintf('边缘双阈值: 低 %.1f / 高 %.1f nm (局部 \\sigma = %.2f nm) | 修补NaN: %d', ...
+            spot.edge_thr_nm, spot.thr_high_nm, spot.local_sigma_nm, spot.repaired_nan_count), ...
+         sprintf('最大去除深度: %.1f nm | 等效 / 包络直径: %.2f / %.2f mm', ...
+            spot.peak_depth_nm, 2 * spot.equiv_radius_mm, 2 * spot.outer_radius_mm), ...
          sprintf('单斑去除体积: %.4e mm^3 (%.1f \\times 10^3 \\mum^3)', ...
             spot.removal_vol_mm3, spot.removal_vol_mm3 * 1e6)}];
     text(0.03, 0.95, info_lines, 'Units', 'normalized', ...

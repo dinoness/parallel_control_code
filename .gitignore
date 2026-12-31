@@ -19,3 +19,4 @@ matlab_code/interferometer_data/data/
 *.Debug
 *.Release
 *.zfm
+*.mat
