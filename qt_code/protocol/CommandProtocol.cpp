@@ -118,8 +118,8 @@ Result CommandProtocol::sendRobotOut()
     ret = sendEventLevel2(kEventRobotOut);
     if (!ret.ok) return ret;
 
-    // 3. 后置校验：确认控制器状态机真正退回 kSysReady
-    return waitSystemState(kSysReady, 3813, "控制器未退出 Robot Mode");
+    // 3. 后置校验：确认控制器状态机真正退回 kSysServoReady（退出机械手模式后需重新回零）
+    return waitSystemState(kSysServoReady, 3813, "控制器未退出 Robot Mode");
 }
 
 Result CommandProtocol::waitSystemState(uint16_t expected, int errCode, const QString& errMsg)

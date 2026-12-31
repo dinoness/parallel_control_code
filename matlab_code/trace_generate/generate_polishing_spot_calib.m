@@ -21,15 +21,16 @@
 clc; clear; close all;
 
 %% 1. 核心标定参数（每次实验主要修改此区）
-hold_time_s = 20;                % 启动电机后的恒力维持时间 (s)，精确到 1 ms
+hold_time_s = 90;                % 启动电机后的恒力维持时间 (s)，精确到 1 ms
 rev_rpm     = 150;               % 公转目标转速 (rpm)，正负号表方向，绝对值 <= 2000，0=不启动
-rot_rpm     = 301;               % 自转目标转速 (rpm)，正负号表方向，绝对值 <= 2000，0=不启动
+rot_rpm     = 362.1;               % 自转目标转速 (rpm)，正负号表方向，绝对值 <= 2000，0=不启动
 
 %% 2. 位置与离开方式配置
 % true : 先 MOVEABS 到 start_pos/(phi_touch,theta_touch) 再下探接触
 % false: 直接从当前点动到位姿开始下探（控制器通过 DPOS 捕获当前位姿）
 use_abs_start = true;
-start_pos     = [0, 0, -875];    % 标定点上方起始位置 (mm)（use_abs_start=true 时有效）
+ang_dir = 3*pi/3;
+start_pos     = [2+15*cos(ang_dir), -8.5+15*sin(ang_dir), -875];    % 标定点上方起始位置 (mm)（use_abs_start=true 时有效）
 phi_touch     = 0;               % 标定姿态 phi (°)
 theta_touch   = 0;               % 标定姿态 theta (°)
 
@@ -169,8 +170,8 @@ if ~exist(output_dir, 'dir')
 end
 
 if isempty(custom_filename)
-    base_name = sprintf('polishing_spot_calib_%gs_%gN_rev%g_rot%g', ...
-        hold_time_s, force_target_N, rev_rpm, rot_rpm);
+    base_name = sprintf('polishing_spot_calib_%gs_%gN_rev%g_rot%gpos%g_%g_%g', ...
+        hold_time_s, force_target_N, rev_rpm, rot_rpm,start_pos(1),start_pos(2),start_pos(3));
     base_name = strrep(base_name, '.', 'p');
 else
     base_name = custom_filename;

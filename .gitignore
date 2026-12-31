@@ -7,6 +7,7 @@ qt_code/debug/
 qt_code/release/
 matlab_code/trace_generate/data/
 matlab_code/measure_data_process/
+matlab_code/interferometer_data/data/
 .tmp/
 .kimi_tmp
 
