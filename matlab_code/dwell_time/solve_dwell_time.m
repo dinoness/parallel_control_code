@@ -26,10 +26,11 @@ end
 % --- 1) 三个标准输入文件（留空 '' 时弹出选择框） ---
 surface_file      = 'surface_origion2_step0p2mm.mat';
 tif_file          = 'v2tif_re150_ro362.1_step0p05mm.mat';
-dwell_points_file = 'dwell_points_grid_R25mm_step1mm.mat';
+dwell_points_file = 'dwell_points_plane_circle_raster_R25mm_d1mm_s1mm_rf0p5mm.mat';
 
 % --- 2) 面形误差向量 H 设置 ---
 % 参数含义：选定你的加工范围，仅在指定圆内建立 F*T = H 方程
+% 当驻留点的覆盖的范围大于ctrl_radius时，相当于进行延拓
 % 留空 [] 表示使用面形文件中的全部 valid_mask 有效点；
 ctrl_radius_mm = 20;
 
@@ -68,7 +69,8 @@ t_all_start = tic;
 
 surface_path = resolveMatPath(surface_file, script_dir, '选择预处理后的面形 .mat 文件');
 tif_path     = resolveMatPath(tif_file,     script_dir, '选择去除函数 TIF .mat 文件');
-pts_path     = resolveMatPath(dwell_points_file, script_dir, '选择驻留点 .mat 文件');
+pts_path     = resolveMatPath(dwell_points_file, ...
+    {fullfile(script_dir, 'dwell_points_generation'), script_dir}, '选择驻留点 .mat 文件');
 
 S_surf = load(surface_path);
 S_tif  = load(tif_path);
@@ -435,10 +437,19 @@ if save_mat_file
         output_prefix = sprintf('dwell_result_%s_R%smm_stay%smm', s_name, r_str, st_str);
     end
     out_filepath = fullfile(output_dir, [output_prefix, '.mat']);
-    save(out_filepath, 'T_vec', 'T_grid', 'x_stay_vec', 'y_stay_vec', ...
+    save_vars = {'T_vec', 'T_grid', 'x_stay_vec', 'y_stay_vec', ...
         'x_stay_grid', 'y_stay_grid', 'stay_grid', ...
         'x_ctrl', 'y_ctrl', 'H_target', 'H_pred', 'H_res', 'H_res_detrend', ...
-        'x_surf', 'y_surf', 'Z_target_grid', 'Z_pred_grid', 'Z_res_grid', 'dwell_info');
+        'x_surf', 'y_surf', 'Z_target_grid', 'Z_pred_grid', 'Z_res_grid', 'dwell_info'};
+    if isfield(S_pts, 'path_geom')
+        path_geom = S_pts.path_geom;
+        save_vars{end + 1} = 'path_geom';
+    end
+    if isfield(S_pts, 'path_samples')
+        path_samples = S_pts.path_samples;
+        save_vars{end + 1} = 'path_samples';
+    end
+    save(out_filepath, save_vars{:});
     fprintf('已保存驻留时间结果文件: %s\n', out_filepath);
 end
 
@@ -520,17 +531,31 @@ end
 
 %% ========================== 本地辅助函数 ==========================
 
-function fullpath = resolveMatPath(fname, default_dir, dlg_title)
+function fullpath = resolveMatPath(fname, default_dirs, dlg_title)
+    if ischar(default_dirs) || isstring(default_dirs)
+        search_dirs = {char(default_dirs)};
+    else
+        search_dirs = default_dirs;
+    end
     if isempty(fname)
-        [fn, fp] = uigetfile(fullfile(default_dir, '*.mat'), dlg_title);
+        dlg_dir = search_dirs{1};
+        if ~isfolder(dlg_dir)
+            dlg_dir = search_dirs{end};
+        end
+        [fn, fp] = uigetfile(fullfile(dlg_dir, '*.mat'), dlg_title);
         assert(~isequal(fn, 0), '用户取消选择文件: %s', dlg_title);
         fullpath = fullfile(fp, fn);
     elseif isfile(fname)
         fullpath = fname;
     else
-        cand = fullfile(default_dir, fname);
-        assert(isfile(cand), '找不到输入文件: %s', fname);
-        fullpath = cand;
+        for k = 1:numel(search_dirs)
+            cand = fullfile(search_dirs{k}, fname);
+            if isfile(cand)
+                fullpath = cand;
+                return;
+            end
+        end
+        error('找不到输入文件: %s', fname);
     end
 end
 
